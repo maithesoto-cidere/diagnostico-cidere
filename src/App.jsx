@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, Component } from "react";
+import { useState, useEffect, useRef, useMemo, Component } from "react";
 
 /* ═══════════════════════════════════════════
    SUPABASE CLIENT (REST directo, sin SDK)
@@ -472,6 +472,9 @@ const pdim       = (d,src)    => { const v=d.preguntas.filter(p=>p.cuentaParaPun
 
 /* ── Conversión escala 1-5 → % (1→0%, 5→100%) ── */
 const a5to100 = (v) => v===null||v===undefined ? null : Math.round(((v-1)/4)*100);
+/* Los puntajes se muestran como número (ej. 3.7, o 2.87 en promedios), igual que en la planilla Indicadores DPL — nunca en porcentaje. a5to100 queda solo para anchos de barra y umbrales internos. */
+const fmtPunt = (v, dec=1) => (v===null||v===undefined||Number.isNaN(v)) ? "—" : (Math.round(v*Math.pow(10,dec))/Math.pow(10,dec)).toFixed(dec);
+const fmtVar  = (d, dec=2) => (d===null||d===undefined||Number.isNaN(d)) ? "" : ((Math.round(d*Math.pow(10,dec))/Math.pow(10,dec))>=0?"+":"") + (Math.round(d*Math.pow(10,dec))/Math.pow(10,dec)).toFixed(dec);
 
 /* ── Interpretación automática (fortalezas / brechas / prioridades) ── */
 function generarInterpretacion(dims, datos) {
@@ -487,7 +490,7 @@ function generarInterpretacion(dims, datos) {
   const bList = brechas.length ? brechas : [ordenado[ordenado.length-1]];
   const peor = ordenado[ordenado.length-1];
   const otrasBrechas = bList.filter(f => f.d !== peor.d);
-  const narrativa = `La empresa alcanza un nivel de madurez "${nivelGlobal.label}" (${a5to100(pgGlobal)}%). Su desempeño es más sólido en ${fList.map(f=>f.d.nombre).join(" y ")}, lo que constituye una base sobre la cual apoyar el trabajo de mentoría. La principal prioridad de atención es ${peor.d.nombre} (${a5to100(peor.prom)}%)${otrasBrechas.length?`, seguida de ${otrasBrechas.map(f=>f.d.nombre).join(" y ")}`:""}. Al estar las distintas áreas de la empresa interrelacionadas, es probable que estas brechas estén afectando también su desempeño general, por lo que se recomienda abordarlas de forma conjunta durante el programa.`;
+  const narrativa = `La empresa alcanza un nivel de madurez "${nivelGlobal.label}" (puntaje ${fmtPunt(pgGlobal,2)}). Su desempeño es más sólido en ${fList.map(f=>f.d.nombre).join(" y ")}, lo que constituye una base sobre la cual apoyar el trabajo de mentoría. La principal prioridad de atención es ${peor.d.nombre} (${fmtPunt(peor.prom)})${otrasBrechas.length?`, seguida de ${otrasBrechas.map(f=>f.d.nombre).join(" y ")}`:""}. Al estar las distintas áreas de la empresa interrelacionadas, es probable que estas brechas estén afectando también su desempeño general, por lo que se recomienda abordarlas de forma conjunta durante el programa.`;
   return {
     fortalezas: fList,
     brechas: bList,
@@ -505,7 +508,7 @@ function generarConclusion(dims, datosE, datosS, nombreEmpresa) {
   const pgE = pglobal(dims, datosE);
   const pgS = pglobal(dims, datosS);
   if (pgE===null || pgS===null) return "";
-  const deltaPct = a5to100(pgS) - a5to100(pgE);
+  const deltaPct = a5to100(pgS) - a5to100(pgE); // en puntos porcentuales, solo para decidir la tendencia
   const brechaG = calcBrecha(pgE, pgS);
   const porDim = dims.map(d => {
     const pe = pdim(d, datosE); const ps = pdim(d, datosS);
@@ -513,11 +516,11 @@ function generarConclusion(dims, datosE, datosS, nombreEmpresa) {
   }).filter(x=>x.delta!==null);
   const mejorAvance = [...porDim].sort((a,b)=>b.delta-a.delta)[0];
   const tendencia = deltaPct > 5 ? "una evolución positiva" : deltaPct < -5 ? "un retroceso" : "una evolución estable";
-  let txt = `${nombreEmpresa||"La empresa"} mostró ${tendencia} durante el programa, pasando de un ${a5to100(pgE)}% a un ${a5to100(pgS)}% en su puntaje general`;
+  let txt = `${nombreEmpresa||"La empresa"} mostró ${tendencia} durante el programa, pasando de ${fmtPunt(pgE,2)} a ${fmtPunt(pgS,2)} en su puntaje general`;
   if (brechaG !== null) txt += `, cerrando un ${brechaG.toFixed(0)}% de la brecha respecto a su línea base`;
   txt += ". ";
   if (mejorAvance && mejorAvance.delta > 0.3) {
-    txt += `El mayor avance se observó en ${mejorAvance.d.nombre} (+${(mejorAvance.delta).toFixed(1)} pts). `;
+    txt += `El mayor avance se observó en ${mejorAvance.d.nombre} (+${(mejorAvance.delta).toFixed(2)}). `;
   }
   const retrocesos = porDim.filter(x=>x.delta < -0.2);
   if (retrocesos.length > 0) {
@@ -624,6 +627,31 @@ function Modal({ onClose, children, width=480 }) {
       </div>
     </div>
   );
+}
+
+/* Lee un archivo de imagen y lo devuelve como data URL pequeño (PNG con transparencia).
+   Queda guardado dentro del programa, así el logo no depende de ningún sitio externo (que puede bloquear el PDF). */
+function leerLogoComoDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//.test(file.type)) { reject(new Error("El archivo debe ser una imagen (PNG, JPG o SVG).")); return; }
+    const lector = new FileReader();
+    lector.onerror = () => reject(new Error("No se pudo leer el archivo."));
+    lector.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("No se pudo abrir la imagen."));
+      img.onload = () => {
+        const iw = img.naturalWidth || 300, ih = img.naturalHeight || 100;
+        const escala = Math.min(1, 600 / iw, 200 / ih);
+        const w = Math.max(1, Math.round(iw * escala)), h = Math.max(1, Math.round(ih * escala));
+        const canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/png"));
+      };
+      img.src = lector.result;
+    };
+    lector.readAsDataURL(file);
+  });
 }
 
 /* ═══════════════════════════════════════════
@@ -1000,9 +1028,16 @@ function PantallaProyectos({ proyectos, onSeleccionar, onCrear, onEditar, onElim
               </div>
               <div>
                 <label style={{ display:"block", fontSize:11, fontWeight:700, color:C.gris, textTransform:"uppercase", letterSpacing:1, marginBottom:5 }}>Logo (URL)</label>
-                <input value={logoUrl} onChange={e=>setLogoUrl(e.target.value)} placeholder="https://ejemplo.com/logo.png"
+                <input value={logoUrl.startsWith("data:") ? "Imagen subida desde tu computador" : logoUrl} readOnly={logoUrl.startsWith("data:")} onChange={e=>setLogoUrl(e.target.value)} placeholder="https://ejemplo.com/logo.png"
                   style={{ width:"100%", padding:"9px 12px", background:C.fondo, border:`1px solid ${C.borde}`, borderRadius:8, color:C.oscuro, fontSize:13, outline:"none", boxSizing:"border-box" }}/>
-                <div style={{ fontSize:11, color:C.grisCl, marginTop:4 }}>URL directa de la imagen</div>
+                <div style={{ display:"flex", alignItems:"center", gap:8, marginTop:8, flexWrap:"wrap" }}>
+                  <label style={{ padding:"6px 12px", border:`1px solid ${C.azul}`, borderRadius:7, color:C.azul, fontSize:12, fontWeight:700, cursor:"pointer" }}>
+                    📎 Subir archivo del logo
+                    <input type="file" accept="image/*" style={{ display:"none" }} onChange={async e=>{ const f=e.target.files?.[0]; e.target.value=""; if(!f) return; try { setLogoUrl(await leerLogoComoDataUrl(f)); } catch(err) { window.alert(err.message); } }}/>
+                  </label>
+                  {logoUrl && <button type="button" onClick={()=>setLogoUrl("")} style={{ padding:"6px 12px", background:"transparent", border:`1px solid ${C.borde}`, borderRadius:7, color:C.gris, fontSize:12, cursor:"pointer" }}>Quitar logo</button>}
+                </div>
+                <div style={{ fontSize:11, color:C.grisCl, marginTop:6 }}>Recomendado: sube el archivo. Un enlace externo puede verse en pantalla pero no salir en los PDF.</div>
               </div>
             </div>
             {logoUrl && (
@@ -1054,9 +1089,16 @@ function PantallaProyectos({ proyectos, onSeleccionar, onCrear, onEditar, onElim
               </div>
               <div>
                 <label style={{ display:"block", fontSize:11, fontWeight:700, color:C.gris, textTransform:"uppercase", letterSpacing:1, marginBottom:5 }}>Logo empresa colaboradora (URL)</label>
-                <input value={logoUrl} onChange={e=>setLogoUrl(e.target.value)} placeholder="https://ejemplo.com/logo.png"
+                <input value={logoUrl.startsWith("data:") ? "Imagen subida desde tu computador" : logoUrl} readOnly={logoUrl.startsWith("data:")} onChange={e=>setLogoUrl(e.target.value)} placeholder="https://ejemplo.com/logo.png"
                   style={{ width:"100%", padding:"9px 12px", background:C.fondo, border:`1px solid ${C.borde}`, borderRadius:8, color:C.oscuro, fontSize:13, outline:"none", boxSizing:"border-box" }}/>
-                <div style={{ fontSize:11, color:C.grisCl, marginTop:4 }}>Pega la URL directa de la imagen (PNG, JPG, SVG)</div>
+                <div style={{ display:"flex", alignItems:"center", gap:8, marginTop:8, flexWrap:"wrap" }}>
+                  <label style={{ padding:"6px 12px", border:`1px solid ${C.azul}`, borderRadius:7, color:C.azul, fontSize:12, fontWeight:700, cursor:"pointer" }}>
+                    📎 Subir archivo del logo
+                    <input type="file" accept="image/*" style={{ display:"none" }} onChange={async e=>{ const f=e.target.files?.[0]; e.target.value=""; if(!f) return; try { setLogoUrl(await leerLogoComoDataUrl(f)); } catch(err) { window.alert(err.message); } }}/>
+                  </label>
+                  {logoUrl && <button type="button" onClick={()=>setLogoUrl("")} style={{ padding:"6px 12px", background:"transparent", border:`1px solid ${C.borde}`, borderRadius:7, color:C.gris, fontSize:12, cursor:"pointer" }}>Quitar logo</button>}
+                </div>
+                <div style={{ fontSize:11, color:C.grisCl, marginTop:6 }}>Recomendado: sube el archivo (PNG, JPG o SVG). Un enlace externo puede verse en pantalla pero no salir en los PDF.</div>
               </div>
             </div>
             {/* Preview logos juntos */}
@@ -1141,6 +1183,149 @@ function normalizarRubro(rubroRaw) {
   return "Otros";
 }
 
+/* ════════════════════════════════════════════════════════════════════════════
+   INDICADORES DE CIERRE → planilla "Indicadores DPL" (pestaña Datos) / Excel
+   Toma un diagnóstico FINAL publicado (+ su inicial) y arma una fila con lo que la app sabe:
+   empresa, macrocategoría, comuna, puntaje por dimensión (inicial/final, escala 1-5),
+   personas y clientes (indicadores de las dimensiones). Todo lo demás (talleres, notas,
+   mentorías, ventas y contratos con CMPC…) queda intacto en la planilla.
+   ════════════════════════════════════════════════════════════════════════════ */
+const _numIndic = (v) => {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : parseFloat(String(v).replace(/\./g,"").replace(",","."));
+  return Number.isFinite(n) ? n : null;
+};
+const _r1 = (n) => (n === null || n === undefined) ? null : Math.round(n*10)/10;
+const _mismaEmpresa = (a, b) => {
+  const n = (s) => (s||"").toString().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]/g,"");
+  return n(a) !== "" && n(a) === n(b);
+};
+
+/* Busca el diagnóstico inicial que corresponde a uno final (mismo id base; si no, mismo RUT o nombre). */
+function diagInicialDeCierre(diagnosticos, dFinal) {
+  const lista = (diagnosticos||[]).filter(d => d.tipo==="entrada");
+  const baseId = (dFinal.id||"").replace(/_final(_new)?$/,"");
+  const porId = lista.filter(d => d.id === baseId);
+  if (porId.length) return mejorDiagnostico(porId);
+  const rut = (dFinal.infoGeneral?.rut||"").replace(/[^0-9kK]/g,"").toLowerCase();
+  const porRut = rut ? lista.filter(d => (d.infoGeneral?.rut||"").replace(/[^0-9kK]/g,"").toLowerCase() === rut) : [];
+  if (porRut.length) return mejorDiagnostico(porRut);
+  return mejorDiagnostico(lista.filter(d => _mismaEmpresa(d.infoGeneral?.empresa, dFinal.infoGeneral?.empresa)));
+}
+
+function filaIndicadoresCierre(dims, dInicial, dFinal) {
+  const info = dInicial?.infoGeneral || dFinal?.infoGeneral || {};
+  const infoF = dFinal?.infoGeneral || {};
+  const srcI = dInicial?.datosEntrada || {};
+  const srcF = dFinal ? (Object.keys(dFinal.datosSalida||{}).length>0 ? dFinal.datosSalida : (dFinal.datosEntrada||{})) : {};
+  const indI = dInicial?.indicadoresEntrada || {};
+  const indF = dFinal ? (Object.keys(dFinal.indicadoresSalida||{}).length>0 ? dFinal.indicadoresSalida : (dFinal.indicadoresEntrada||{})) : {};
+
+  const puntajeInicial = {}, puntajeFinal = {};
+  (dims||[]).forEach(d => {
+    const vi = dInicial ? _r1(pdim(d, srcI)) : null;
+    const vf = dFinal   ? _r1(pdim(d, srcF)) : null;
+    if (vi !== null) puntajeInicial[d.nombre] = vi;
+    if (vf !== null) puntajeFinal[d.nombre] = vf;
+  });
+
+  const dimDe = (re) => (dims||[]).find(d => re.test(d.indicadorObjetivo?.label||""));
+  const dPers = dimDe(/personas|dotaci/i);
+  const dCli  = dimDe(/clientes/i);
+  const out = {
+    empresa: (info.empresa || infoF.empresa || "").trim(),
+    macrocategoria: normalizarRubro(info.rubro || infoF.rubro),
+    comuna: (info.comuna || infoF.comuna || "").trim(),
+    puntajeInicial, puntajeFinal,
+    personasInicial: dPers ? _numIndic(indI[dPers.id]) : null,
+    personasFinal:   dPers ? _numIndic(indF[dPers.id]) : null,
+    clientesInicial: dCli  ? _numIndic(indI[dCli.id])  : null,
+    clientesFinal:   dCli  ? _numIndic(indF[dCli.id])  : null,
+  };
+  Object.keys(out).forEach(k => { if (out[k] === null || out[k] === "") delete out[k]; });
+  return out;
+}
+
+/* Envía una fila a la planilla (Apps Script). Devuelve {ok, confirmado, detalle}. */
+async function enviarFilaAPlanilla(url, programaNombre, fila) {
+  const body = JSON.stringify({ accion:"upsert", programa: programaNombre, ...fila });
+  try {
+    const resp = await fetch(url, { method:"POST", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body, redirect:"follow" });
+    const j = await resp.json().catch(()=>null);
+    if (j && j.ok) return { ok:true, confirmado:true, detalle:j.resultado };
+    return { ok:false, detalle: j?.error || ("Respuesta inesperada (" + resp.status + ")") };
+  } catch (e) {
+    // Algunos navegadores no dejan leer la respuesta; reintenta "a ciegas" (el dato igual llega).
+    try {
+      await fetch(url, { method:"POST", mode:"no-cors", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body });
+      return { ok:true, confirmado:false };
+    } catch (e2) { return { ok:false, detalle: e2.message || "Sin conexión" }; }
+  }
+}
+
+/* Todas las filas de cierre de un programa: una por empresa con diagnóstico final publicado. */
+function filasCierreDePrograma(programa, dims, { soloConFinal=true } = {}) {
+  const diags = (programa?.diagnosticos||[]).filter(d => !d._borrador);
+  const finales = diags.filter(d => d.tipo==="salida");
+  const vistos = new Set();
+  const filas = [];
+  finales.forEach(f => {
+    const ini = diagInicialDeCierre(diags, f);
+    const fila = filaIndicadoresCierre(dims, ini, f);
+    const clave = fila.empresa.toLowerCase();
+    if (!fila.empresa || vistos.has(clave)) return;
+    vistos.add(clave); filas.push(fila);
+  });
+  if (!soloConFinal) {
+    diags.filter(d => d.tipo==="entrada").forEach(i => {
+      const fila = filaIndicadoresCierre(dims, i, null);
+      const clave = fila.empresa.toLowerCase();
+      if (!fila.empresa || vistos.has(clave)) return;
+      vistos.add(clave); filas.push(fila);
+    });
+  }
+  return filas;
+}
+
+/* Excel con el MISMO orden de columnas de la pestaña "Datos" de Indicadores DPL, listo para pegar. */
+const _NOMBRES_DIM_PLANILLA = ["Digitalización","Operatividad y Calidad","Personas y Cultura","Financiera y Adminitración","Sostenibilidad","Estratégica y Comercial"];
+async function descargarExcelIndicadores(programa, dims, opciones) {
+  await cargarLibExcel();
+  const filas = filasCierreDePrograma(programa, dims, opciones);
+  const clave6 = (s) => (s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z]/g,"").slice(0,6);
+  const valDim = (mapa, nombrePlanilla) => {
+    const k = clave6(nombrePlanilla);
+    const hit = Object.keys(mapa||{}).find(n => clave6(n) === k);
+    return hit !== undefined ? mapa[hit] : "";
+  };
+  const grupos = ["","",""].concat(Array(10).fill("Asistencia"), [""], Array(10).fill("Nota"), [""],
+    Array(6).fill("Puntaje Inicial Dimensión"), Array(6).fill("Puntaje Final Dimensión"), ["primeros 6 meses","últimos 6 meses"], Array(13).fill(""), []);
+  const enc = ["Empresa","Macrocategoria","Comuna"]
+    .concat(Array.from({length:10},(_,i)=>"Taller "+(i+1)), ["Mentorias realizadas"])
+    .concat(Array.from({length:10},(_,i)=>"Test "+(i+1)), ["Aprobo"])
+    .concat(_NOMBRES_DIM_PLANILLA, _NOMBRES_DIM_PLANILLA)
+    .concat(["Ventas totales inicial","Ventas totales final","Ventas a CMPC inicial","Ventas a CMPC final",
+      "Cantidad de personas contratadas inicial","Cantidad de personas contratadas final","Contratos con CMPC inicial","Contratos con CMPC final",
+      "Implementó mejoras","Vende a CMPC incial","Vende a CMPC final","Proporción de ventas a CMPC inicial","Proporción de ventas a CMPC final",
+      "Número de clientes actual","Número de clientes finales","Cantidad de veces que ha participado en el programa"]);
+  const filasXls = filas.map(f => {
+    const r = Array(enc.length).fill("");
+    const set = (nombre, v, desde=0) => { const i = enc.indexOf(nombre, desde); if (i>=0 && v!==undefined && v!==null) r[i] = v; };
+    set("Empresa", f.empresa); set("Macrocategoria", f.macrocategoria); set("Comuna", f.comuna);
+    _NOMBRES_DIM_PLANILLA.forEach((n, i) => { r[25+i] = valDim(f.puntajeInicial, n); r[31+i] = valDim(f.puntajeFinal, n); });
+    set("Cantidad de personas contratadas inicial", f.personasInicial); set("Cantidad de personas contratadas final", f.personasFinal);
+    set("Número de clientes actual", f.clientesInicial); set("Número de clientes finales", f.clientesFinal);
+    return r;
+  });
+  const wb = window.XLSX.utils.book_new();
+  const ws = window.XLSX.utils.aoa_to_sheet([grupos.slice(0, enc.length).concat(Array(Math.max(0, enc.length-grupos.length)).fill("")), enc, ...filasXls]);
+  ws["!cols"] = enc.map((h,i) => ({ wch: i===0 ? 42 : (i<3 ? 20 : 14) }));
+  window.XLSX.utils.book_append_sheet(wb, ws, "Datos");
+  const nombre = "Indicadores_cierre_" + (programa?.nombre||"programa").replace(/[^A-Za-z0-9]+/g,"_") + "_" + new Date().toISOString().slice(0,10) + ".xlsx";
+  window.XLSX.writeFile(wb, nombre);
+  return filas.length;
+}
+
 function MapaLeaflet({ regiones, getNivel, a5to100 }) {
   const mapRef = useRef(null);
   const mapInstanceRef = useRef(null);
@@ -1180,7 +1365,7 @@ function MapaLeaflet({ regiones, getNivel, a5to100 }) {
             <div style="font-size:13px;font-weight:800;color:#1C2B3A;margin-bottom:2px;">${r.nombre}</div>
             <div style="font-size:10px;color:#8A9BB0;margin-bottom:6px;">${r.pais||"Chile"}</div>
             <div style="font-size:11px;color:#5A7A9A;margin-bottom:2px;">Proveedores: <strong>${r.count}</strong></div>
-            <div style="font-size:11px;color:#5A7A9A;margin-bottom:2px;">Puntaje promedio: <strong style="color:${n.color}">${pct}% · ${n.label}</strong></div>
+            <div style="font-size:11px;color:#5A7A9A;margin-bottom:2px;">Puntaje promedio: <strong style="color:${n.color}">${fmtPunt(r.prom,2)} · ${n.label}</strong></div>
             <div style="font-size:11px;color:#5A7A9A;">Rubro predominante: <strong>${r.rubroPred}</strong></div>
           </div>`);
       });
@@ -1343,7 +1528,101 @@ function PanelActualizacionMasiva({ programa, dims, onAplicar, onClose }) {
   );
 }
 
-function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDiag, onVolver, esAdmin, esExterno, onDimsGuardados, onActualizarMasivo }) {
+/* ── Panel "Indicadores de cierre": conectar la planilla, descargar Excel y reenviar todos los cierres ── */
+function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
+  const [url, setUrl] = useState(programa.webhookIndicadores || "");
+  const [estado, setEstado] = useState(null); // {c, msg}
+  const [ocupado, setOcupado] = useState(false);
+  const [verPasos, setVerPasos] = useState(!programa.webhookIndicadores);
+  const filas = useMemo(() => filasCierreDePrograma(programa, dims), [programa, dims]);
+  const urlValida = /^https:\/\/script\.google\.com\/macros\/s\/[^/\s]+\/exec$/.test(url.trim());
+  const guardada = (programa.webhookIndicadores || "") === url.trim() && url.trim() !== "";
+
+  const guardarUrl = () => { onGuardarWebhook(url.trim()); setEstado({ c:C.verde, msg: url.trim() ? "✓ Planilla conectada. Desde ahora cada diagnóstico final publicado se envía solo." : "Conexión eliminada." }); };
+
+  const probar = async () => {
+    setOcupado(true); setEstado(null);
+    try {
+      const r = await fetch(url.trim(), { method:"GET", redirect:"follow" });
+      const j = await r.json();
+      setEstado(j?.ok ? { c:C.verde, msg:"✓ El receptor responde correctamente." } : { c:"#E74C3C", msg:"La URL responde, pero no parece ser el script correcto." });
+    } catch (e) { setEstado({ c:"#E8A020", msg:"No pude leer la respuesta desde el navegador (puede ser normal). Prueba con 'Enviar todos' y revisa tu planilla." }); }
+    setOcupado(false);
+  };
+
+  const enviarTodos = async () => {
+    if (!guardada) { setEstado({ c:"#E8A020", msg:"Primero guarda la URL de la planilla." }); return; }
+    if (!window.confirm(`Se enviarán ${filas.length} empresa(s) a la planilla. Las que ya existan se actualizan; las nuevas se agregan al final. ¿Continuar?`)) return;
+    setOcupado(true); setEstado({ c:C.azul, msg:`Enviando 0 de ${filas.length}…` });
+    let ok = 0, fallos = [];
+    for (let i = 0; i < filas.length; i++) {
+      const r = await enviarFilaAPlanilla(url.trim(), programa.nombre, filas[i]);
+      if (r.ok) ok++; else fallos.push(`${filas[i].empresa}: ${r.detalle}`);
+      setEstado({ c:C.azul, msg:`Enviando ${i+1} de ${filas.length}…` });
+    }
+    setOcupado(false);
+    setEstado(fallos.length ? { c:"#E74C3C", msg:`${ok} enviadas, ${fallos.length} con error. ${fallos[0]}` } : { c:C.verde, msg:`✓ ${ok} empresa(s) enviadas. Revisa la pestaña Datos de tu planilla.` });
+  };
+
+  const descargar = async () => {
+    setOcupado(true);
+    try { const n = await descargarExcelIndicadores(programa, dims); setEstado({ c:C.verde, msg:`✓ Excel descargado con ${n} empresa(s).` }); }
+    catch (e) { setEstado({ c:"#E74C3C", msg:"No se pudo generar el Excel: " + (e.message||e) }); }
+    setOcupado(false);
+  };
+
+  const btn = (bg, dis) => ({ padding:"11px 16px", background: dis ? "#C9D3DC" : bg, border:"none", borderRadius:9, color:"#fff", fontSize:13, fontWeight:700, cursor: dis ? "not-allowed" : "pointer", textAlign:"left" });
+  return (
+    <Modal onClose={onClose} width={640}>
+      <div style={{ fontSize:11, color:C.gris, textTransform:"uppercase", letterSpacing:1 }}>Informe de cierre · {programa.nombre}</div>
+      <h2 style={{ fontSize:20, fontWeight:800, color:C.oscuro, margin:"2px 0 6px 0" }}>📊 Indicadores de cierre</h2>
+      <p style={{ fontSize:13, color:C.gris, margin:"0 0 14px 0", lineHeight:1.5 }}>
+        Al publicar un <b>diagnóstico final</b>, la app completa la fila de esa empresa en tu planilla: macrocategoría, comuna, puntaje inicial y final por dimensión, personas y clientes.
+        Las demás columnas (talleres, notas, mentorías, ventas y contratos con CMPC) no se tocan.
+      </p>
+
+      <label style={{ display:"block", fontSize:11, fontWeight:700, color:C.gris, textTransform:"uppercase", letterSpacing:1, marginBottom:5 }}>URL de la planilla (Apps Script)</label>
+      <div style={{ display:"flex", gap:8 }}>
+        <input value={url} onChange={e=>{setUrl(e.target.value);setEstado(null);}} placeholder="https://script.google.com/macros/s/…/exec"
+          style={{ flex:1, padding:"10px 12px", background:C.fondo, border:`1px solid ${url && !urlValida ? "#E74C3C" : C.borde}`, borderRadius:8, color:C.oscuro, fontSize:12.5, outline:"none", boxSizing:"border-box" }}/>
+        <button onClick={guardarUrl} disabled={url.trim()!=="" && !urlValida} style={btn(C.verde, url.trim()!=="" && !urlValida)}>Guardar</button>
+      </div>
+      <div style={{ fontSize:11.5, marginTop:5, color: guardada ? C.verde : C.grisCl }}>
+        {guardada ? "● Conectada" : "○ Sin conectar"}
+        {guardada && <> · <span onClick={probar} style={{ textDecoration:"underline", cursor:"pointer", color:C.azul }}>probar conexión</span></>}
+        {url.trim() && !urlValida && <span style={{ color:"#E74C3C" }}> · La URL debe terminar en /exec</span>}
+      </div>
+
+      <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:16 }}>
+        <button onClick={enviarTodos} disabled={ocupado || !guardada || filas.length===0} style={btn(`linear-gradient(135deg,${C.verde},${C.azul})`, ocupado || !guardada || filas.length===0)}>
+          ↑ Enviar todos los cierres a la planilla
+          <div style={{ fontSize:11, fontWeight:400, opacity:0.85, marginTop:2 }}>{filas.length} empresa(s) con diagnóstico final publicado · útil para cargar los que ya estaban hechos</div>
+        </button>
+        <button onClick={descargar} disabled={ocupado || filas.length===0} style={btn("linear-gradient(135deg,#2B7BBF,#1A5A9A)", ocupado || filas.length===0)}>
+          ⬇ Descargar Excel (mismo formato de la pestaña Datos)
+          <div style={{ fontSize:11, fontWeight:400, opacity:0.85, marginTop:2 }}>Respaldo o para pegar a mano en la planilla</div>
+        </button>
+      </div>
+      {estado && <div style={{ marginTop:12, padding:"10px 14px", background:`${estado.c}15`, border:`1px solid ${estado.c}55`, borderRadius:8, color:estado.c, fontSize:12.5, fontWeight:600 }}>{estado.msg}</div>}
+
+      <div style={{ marginTop:16, borderTop:`1px solid ${C.borde}`, paddingTop:12 }}>
+        <div onClick={()=>setVerPasos(v=>!v)} style={{ fontSize:12.5, fontWeight:700, color:C.azul, cursor:"pointer" }}>{verPasos ? "▾" : "▸"} Cómo conectar la planilla (una sola vez)</div>
+        {verPasos && (
+          <ol style={{ fontSize:12.5, color:C.oscuro, lineHeight:1.65, margin:"8px 0 0 0", paddingLeft:20 }}>
+            <li>Abre tu planilla <b>Indicadores DPL</b> en Google Sheets.</li>
+            <li>Menú <b>Extensiones → Apps Script</b>. Borra lo que aparezca y pega el contenido del archivo <b>Apps_Script_Indicadores_DPL.gs</b>. Guarda.</li>
+            <li>Arriba a la derecha: <b>Implementar → Nueva implementación</b>. Tipo: <b>Aplicación web</b>. Ejecutar como: <b>Yo</b>. Quién tiene acceso: <b>Cualquier persona</b>. Implementar y aceptar los permisos.</li>
+            <li>Copia la <b>URL de la aplicación web</b> (termina en /exec), pégala arriba y presiona <b>Guardar</b>.</li>
+            <li>Presiona <b>Enviar todos los cierres</b> para cargar los que ya están publicados.</li>
+          </ol>
+        )}
+      </div>
+      <button onClick={onClose} style={{ marginTop:16, width:"100%", padding:"10px", border:`1px solid ${C.borde}`, borderRadius:8, background:"transparent", color:C.gris, cursor:"pointer", fontSize:13 }}>Cerrar</button>
+    </Modal>
+  );
+}
+
+function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDiag, onVolver, esAdmin, esExterno, onDimsGuardados, onActualizarMasivo, onGuardarWebhook }) {
   const [filtro, setFiltro] = useState("");
   const [ordenDiag, setOrdenDiag] = useState("reciente"); // reciente | antiguo | az | za | puntajeDesc | puntajeAsc | estado
   const [vistaTab, setVistaTab] = useState("dashboard");
@@ -1356,6 +1635,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
   const [descargando, setDescargando] = useState(false);
   const [showEditorContenido, setShowEditorContenido] = useState(false);
   const [showActualizacionMasiva, setShowActualizacionMasiva] = useState(false);
+  const [showIndicadores, setShowIndicadores] = useState(false);
   const [toastPrograma, setToastPrograma] = useState(null);
   const showTPrograma = (msg,c=C.verde) => { setToastPrograma({msg,c}); setTimeout(()=>setToastPrograma(null),3000); };
   const pColor = programa.color || C.azul;
@@ -1465,6 +1745,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
             {programa.descripcion && <div style={{ fontSize:13, color:C.gris, marginTop:2 }}>{programa.descripcion}</div>}
           </div>
           {esAdmin && <button onClick={()=>setShowEditorContenido(true)} title="Editar dimensiones y preguntas del programa" style={{ marginLeft:"auto", marginRight:10, padding:"10px 16px", background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:10, color:C.gris, fontSize:13, fontWeight:700, cursor:"pointer" }}>⚙️ Editor de Contenido</button>}
+          {esAdmin && <button onClick={()=>setShowIndicadores(true)} title="Enviar los diagnósticos finales a la planilla del informe de cierre" style={{ marginRight:10, padding:"10px 16px", background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:10, color:C.gris, fontSize:13, fontWeight:700, cursor:"pointer" }}>📊 Indicadores de cierre</button>}
           {esAdmin && <button onClick={()=>setShowActualizacionMasiva(true)} title="Vincular diagnósticos existentes con la Base de Empresas" style={{ marginRight:10, padding:"10px 16px", background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:10, color:C.gris, fontSize:13, fontWeight:700, cursor:"pointer" }}>🔄 Actualizar desde Base</button>}
           {!esExterno && <button onClick={onNuevoDiag} disabled={dims.length===0} title={dims.length===0?"Este programa aún no tiene dimensiones configuradas":""} style={{ marginLeft:esAdmin?0:"auto", padding:"10px 20px", background:dims.length===0?C.grisCl:`linear-gradient(135deg,${C.verde},${C.azul})`, border:"none", borderRadius:10, color:"#fff", fontSize:13, fontWeight:700, cursor:dims.length===0?"not-allowed":"pointer" }}>+ Nueva empresa</button>}
         </div>
@@ -1480,6 +1761,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
         )}
         {toastPrograma && <div style={{ position:"fixed", bottom:24, right:24, background:toastPrograma.c, color:"#fff", padding:"12px 20px", borderRadius:8, fontSize:13, fontWeight:700, zIndex:700, boxShadow:"0 4px 20px rgba(0,0,0,0.2)" }}>{toastPrograma.msg}</div>}
         {showEditorContenido && <EditorContenido dims={dims} programaId={programa.configId || programa.id} onSave={async ()=>{ setShowEditorContenido(false); showTPrograma("✓ Cambios guardados"); await onDimsGuardados?.(); }} onClose={()=>setShowEditorContenido(false)}/>}
+        {showIndicadores && <PanelIndicadoresCierre programa={programa} dims={dims} onGuardarWebhook={(u)=>onGuardarWebhook?.(u)} onClose={()=>setShowIndicadores(false)}/>}
         {showActualizacionMasiva && <PanelActualizacionMasiva programa={programa} dims={dims} onAplicar={(actualizaciones)=>{ onActualizarMasivo?.(actualizaciones); showTPrograma(`✓ ${actualizaciones.length} diagnóstico(s) actualizados`); }} onClose={()=>setShowActualizacionMasiva(false)}/>}
         {/* Stats */}
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:12, marginBottom:24 }}>
@@ -1546,8 +1828,9 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
             consultor: d.infoGeneral?.consultor||"—",
             estado: d.infoGeneral?.estado||"Pendiente revisión",
             pg: pglobal(dims, d.datosEntrada||{}),
-            pgS: (() => { const sal=ds.find(x=>x.tipo==="salida"&&x.infoGeneral?.empresa===d.infoGeneral?.empresa); return sal?pglobal(dims,sal.datosEntrada||sal.datosSalida||{}):null; })(),
+            pgS: (() => { const sal=mejorDiagnostico(ds.filter(x=>!x._borrador&&x.tipo==="salida"&&x.infoGeneral?.empresa===d.infoGeneral?.empresa)); if(!sal) return null; const src=Object.keys(sal.datosSalida||{}).length>0?sal.datosSalida:(sal.datosEntrada||{}); return pglobal(dims,src); })(),
             dims: dims.map(dim=>({ dim, val: pdim(dim, d.datosEntrada||{}) })),
+            dimsS: (() => { const sal=mejorDiagnostico(ds.filter(x=>!x._borrador&&x.tipo==="salida"&&x.infoGeneral?.empresa===d.infoGeneral?.empresa)); if(!sal) return null; const src=Object.keys(sal.datosSalida||{}).length>0?sal.datosSalida:(sal.datosEntrada||{}); return dims.map(dim=>({ dim, val: pdim(dim, src) })); })(),
           })).filter(x=>x.pg!==null);
 
           const pgPromedio = entradasConPG.length ? entradasConPG.reduce((a,x)=>a+x.pg,0)/entradasConPG.length : null;
@@ -1629,7 +1912,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
             // ── SVG helpers ───────────────────────────────────────────────────
 
             // Gauge
-            const gauge = (val, color) => {
+            const gauge = (val, color, txt) => {
               const S=156, cx=S/2, cy=S*0.54, r=S*0.36, sw=S*0.075;
               const rad = d => d*Math.PI/180;
               const px = a => cx + r*Math.cos(rad(a));
@@ -1640,7 +1923,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
               return `<svg width="${S}" height="${S*0.66}" viewBox="0 0 ${S} ${S*0.7}" xmlns="http://www.w3.org/2000/svg">
                 <path d="M${px(sa)} ${py(sa)} A${r} ${r} 0 1 1 ${px(ea)} ${py(ea)}" fill="none" stroke="#EEF3F8" stroke-width="${sw}" stroke-linecap="round"/>
                 ${val!==null?`<path d="M${px(sa)} ${py(sa)} A${r} ${r} 0 ${lg} 1 ${px(fa)} ${py(fa)}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round"/>`:""}
-                <text x="${cx}" y="${cy+6}" text-anchor="middle" font-size="${S*0.16}" font-weight="800" font-family="Segoe UI,Arial" fill="${color}">${val!==null?val+"%":"—"}</text>
+                <text x="${cx}" y="${cy+6}" text-anchor="middle" font-size="${S*0.16}" font-weight="800" font-family="Segoe UI,Arial" fill="${color}">${txt||"—"}</text>
               </svg>`;
             };
 
@@ -1665,11 +1948,13 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
             };
 
             // Tabla de proveedores (solo nombre y puntaje base) — filas más espaciadas y legibles
-            const tablaFilasArr = sorted.map((p,i)=>{
+            const tablaFilasArr = [...entradasConPG].sort((a,b)=>a.empresa.localeCompare(b.empresa,"es",{sensitivity:"base",numeric:true})).map((p,i)=>{
               const nv=getNivel(p.pg);
+              const celdasDim = p.dims.map(({val})=>{ const n=val!==null?getNivel(val):null; return `<td style="padding:11px 6px;text-align:center;font-size:13px;font-weight:700;color:${n?n.color:"#B0BCC8"};">${fmtPunt(val)}</td>`; }).join("");
               return `<tr style="border-bottom:1px solid #F0F4F8;${i%2===0?"":"background:#FAFBFD"}">
-                <td style="padding:15px 20px;font-size:14px;font-weight:600;">${i+1}. ${p.empresa}</td>
-                <td style="padding:15px 20px;text-align:center;font-size:15px;font-weight:800;color:${nv.color};">${a5to100(p.pg)}%</td>
+                <td style="padding:11px 16px;font-size:13px;font-weight:600;">${p.empresa}</td>
+                ${celdasDim}
+                <td style="padding:11px 12px;text-align:center;font-size:14px;font-weight:800;color:${nv.color};">${fmtPunt(p.pg,2)}</td>
               </tr>`;
             });
 
@@ -1723,7 +2008,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                 <div style="display:inline-flex;border-radius:12px;overflow:hidden;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.09);">
                   ${[
                     {l:"Proveedores",    v:totalProv,                             c:"#fff"},
-                    {l:"Puntaje promedio", v:pgProm!==null?pgProm+"%":"—",        c:nivProm?.color||"#fff"},
+                    {l:"Puntaje promedio", v:fmtPunt(pgPromedio,2),        c:nivProm?.color||"#fff"},
                     {l:"Nivel promedio",   v:nivProm?.label||"—",                 c:nivProm?.color||"#fff"},
                     {l:"Con resultado final", v:conFinal,                         c:"#3BAD8A"},
                   ].map((k,i)=>`
@@ -1752,11 +2037,11 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
               <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px;flex-shrink:0;">
                 ${[
                   {l:"Proveedores",         v:totalProv,                              c:pColor,              sub:"evaluados"},
-                  {l:"Puntaje promedio",    v:pgProm!==null?pgProm+"%":"—",           c:nivProm?.color||"#999", sub:nivProm?.label||""},
+                  {l:"Puntaje promedio",    v:fmtPunt(pgPromedio,2),           c:nivProm?.color||"#999", sub:nivProm?.label||""},
                   {l:"Con resultado final", v:conFinal,                               c:"#3BAD8A",           sub:totalProv-conFinal+" pendientes"},
                   {l:"Dimensiones",         v:dims.length,                            c:"#9B59B6",           sub:"áreas evaluadas"},
-                  {l:"Mejor dimensión",     v:mejorDim?mejorDim.dim.nombre:"—",       c:"#3BAD8A",           sub:mejorDim?a5to100(mejorDim.prom)+"%":""},
-                  {l:"A reforzar",          v:peorDim?peorDim.dim.nombre:"—",         c:"#E74C3C",           sub:peorDim?a5to100(peorDim.prom)+"%":""},
+                  {l:"Mejor dimensión",     v:mejorDim?mejorDim.dim.nombre:"—",       c:"#3BAD8A",           sub:mejorDim?fmtPunt(mejorDim.prom):""},
+                  {l:"A reforzar",          v:peorDim?peorDim.dim.nombre:"—",         c:"#E74C3C",           sub:peorDim?fmtPunt(peorDim.prom):""},
                 ].map(k=>`
                   <div class="card" style="border-top:4px solid ${k.c};padding:14px 12px;text-align:center;">
                     <div style="font-size:10px;font-weight:700;color:#8A9BB0;text-transform:uppercase;letter-spacing:.8px;margin-bottom:7px;">${k.l}</div>
@@ -1800,7 +2085,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                 <div class="card" style="display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:14px 12px;">
                   <div style="font-size:10px;font-weight:700;color:#8A9BB0;text-transform:uppercase;letter-spacing:.8px;text-align:center;margin-bottom:6px;">Madurez general</div>
                   <div>
-                    ${gauge(pgProm, nivProm?.color||"#999")}
+                    ${gauge(pgProm, nivProm?.color||"#999", fmtPunt(pgPromedio,2))}
                     <div style="text-align:center;font-size:15px;font-weight:800;color:${nivProm?.color||"#999"};margin-top:-2px;">${nivProm?.label||"—"}</div>
                   </div>
                   <div style="width:100%;margin-top:12px;">
@@ -1842,7 +2127,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                     ${[...dimPromedios].filter(x=>x.prom!==null).sort((a,b)=>b.prom-a.prom).slice(0,3).map(({dim,prom})=>
                       `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #F5F8FC;">
                         <span style="font-size:11.5px;">${dim.nombre}</span>
-                        <span style="font-size:13px;font-weight:800;color:#3BAD8A;">${a5to100(prom)}%</span>
+                        <span style="font-size:13px;font-weight:800;color:#3BAD8A;">${fmtPunt(prom)}</span>
                       </div>`).join("")}
                   </div>
                   <div>
@@ -1850,7 +2135,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                     ${[...dimPromedios].filter(x=>x.prom!==null).sort((a,b)=>a.prom-b.prom).slice(0,3).map(({dim,prom})=>
                       `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #F5F8FC;">
                         <span style="font-size:11.5px;">${dim.nombre}</span>
-                        <span style="font-size:13px;font-weight:800;color:#E74C3C;">${a5to100(prom)}%</span>
+                        <span style="font-size:13px;font-weight:800;color:#E74C3C;">${fmtPunt(prom)}</span>
                       </div>`).join("")}
                   </div>
                 </div>
@@ -1866,7 +2151,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
               dims.forEach(d => {
                 const prom = pdim(d, diag?.datosEntrada||{});
                 if (prom !== null && a5to100(prom) < 30) {
-                  alertasCriticas.push({ empresa:p.empresa, tipo:"dimension", detalle:`${d.nombre}: ${a5to100(prom)}%` });
+                  alertasCriticas.push({ empresa:p.empresa, tipo:"dimension", detalle:`${d.nombre}: ${fmtPunt(prom)}` });
                 }
               });
               if (diag) {
@@ -1965,7 +2250,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                       return `<div style="margin-bottom:10px;">
                         <div style="display:flex;justify-content:space-between;margin-bottom:3px;">
                           <span style="font-size:10px;font-weight:600;">${r.nombre} <span style="color:#8A9BB0;font-weight:400;">· ${r.pais}</span></span>
-                          <span style="font-size:9.5px;"><b>${r.count}</b> prov. · <b style="color:${n.color}">${pct}%</b></span>
+                          <span style="font-size:9.5px;"><b>${r.count}</b> prov. · <b style="color:${n.color}">${fmtPunt(r.prom,2)}</b></span>
                         </div>
                         <div style="height:9px;background:#EEF3F8;border-radius:5px;overflow:hidden;">
                           <div style="width:${barW}%;height:100%;background:${n.color};border-radius:5px;opacity:.85;"></div>
@@ -2018,7 +2303,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                             }).filter(v=>v!==null);
                             const prom = vals.length ? vals.reduce((a,b)=>a+b,0)/vals.length : null;
                             const n = prom!==null?getNivel(prom):null; const pct=prom!==null?a5to100(prom):null;
-                            return `<td style="padding:6px 4px;text-align:center;">${n?`<span style="font-size:9px;font-weight:800;color:${n.color};background:${n.color}18;padding:2px 5px;border-radius:4px;">${pct}%</span>`:`<span style="color:#DDE6EF;">—</span>`}</td>`;
+                            return `<td style="padding:6px 4px;text-align:center;">${n?`<span style="font-size:9px;font-weight:800;color:${n.color};background:${n.color}18;padding:2px 5px;border-radius:4px;">${fmtPunt(prom)}</span>`:`<span style="color:#DDE6EF;">—</span>`}</td>`;
                           }).join("")}
                         </tr>`;
                       }).join("")}
@@ -2045,8 +2330,9 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                 <div class="card" style="padding:0;overflow:hidden;flex:1;display:flex;flex-direction:column;">
                   <table style="width:100%;border-collapse:collapse;">
                     <thead><tr style="background:#F5F8FB;">
-                      <th style="padding:15px 20px;text-align:left;font-size:11px;color:#8A9BB0;font-weight:700;letter-spacing:.5px;">PROVEEDOR</th>
-                      <th style="padding:15px 20px;text-align:center;font-size:11px;color:#8A9BB0;font-weight:700;letter-spacing:.5px;">PUNTAJE BASE</th>
+                      <th style="padding:13px 16px;text-align:left;font-size:10px;color:#8A9BB0;font-weight:700;letter-spacing:.5px;">PROVEEDOR</th>
+                      ${dims.map(dm=>`<th style="padding:13px 6px;text-align:center;font-size:8.5px;color:#8A9BB0;font-weight:700;letter-spacing:.3px;line-height:1.2;">${dm.nombre.toUpperCase()}</th>`).join("")}
+                      <th style="padding:13px 12px;text-align:center;font-size:10px;color:#8A9BB0;font-weight:700;letter-spacing:.5px;">PUNTAJE GENERAL</th>
                     </tr></thead>
                     <tbody>${chunk}</tbody>
                   </table>
@@ -2140,11 +2426,11 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                     </div>
 
                     {[
-                      {l:"Puntaje promedio", v:pgPromedio!==null?`${a5to100(pgPromedio)}%`:"—", c:pgPromedio!==null?getNivel(pgPromedio).color:C.gris, tip:"Promedio general de madurez"},
+                      {l:"Puntaje promedio", v:pgPromedio!==null?`${fmtPunt(pgPromedio,2)}`:"—", c:pgPromedio!==null?getNivel(pgPromedio).color:C.gris, tip:"Promedio general de madurez"},
                       {l:"Nivel promedio", v:nivelPromedio?.label||"—", c:nivelPromedio?.color||C.gris, tip:"Nivel de madurez promedio del programa"},
                       {l:"Con comparativo", v:provsConAmbos.length, c:"#9B59B6", tip:"Empresas con diagnóstico inicial y final"},
-                      {l:"Mejor dimensión", v:mejorDim?mejorDim.dim.nombre:"—", c:C.verde, small:true, tip:mejorDim?`Puntaje promedio: ${a5to100(mejorDim.prom)}%`:""},
-                      {l:"A reforzar", v:peorDim?peorDim.dim.nombre:"—", c:"#E74C3C", small:true, tip:peorDim?`Puntaje promedio: ${a5to100(peorDim.prom)}%`:""},
+                      {l:"Mejor dimensión", v:mejorDim?mejorDim.dim.nombre:"—", c:C.verde, small:true, tip:mejorDim?`Puntaje promedio: ${fmtPunt(mejorDim.prom)}`:""},
+                      {l:"A reforzar", v:peorDim?peorDim.dim.nombre:"—", c:"#E74C3C", small:true, tip:peorDim?`Puntaje promedio: ${fmtPunt(peorDim.prom)}`:""},
                     ].map(s=>(
                       <div key={s.l}
                         onMouseEnter={e=>setTooltip({x:e.clientX,y:e.clientY,text:s.tip})}
@@ -2187,11 +2473,11 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                           const n=prom!==null?getNivel(prom):null; const pct=prom!==null?a5to100(prom):0;
                           return (
                             <div key={dim.id} style={{ marginBottom:10 }}
-                              onMouseEnter={e=>setTooltip({x:e.clientX,y:e.clientY,text:`${dim.nombre}: ${pct}% · ${n?.label||"Sin datos"}`})}
+                              onMouseEnter={e=>setTooltip({x:e.clientX,y:e.clientY,text:`${dim.nombre}: ${fmtPunt(prom,2)} · ${n?.label||"Sin datos"}`})}
                               onMouseLeave={()=>setTooltip(null)}>
                               <div style={{ display:"flex", justifyContent:"space-between", marginBottom:3 }}>
                                 <span style={{ fontSize:12, color:C.oscuro }}>{dim.nombre}</span>
-                                <span style={{ fontSize:11, fontWeight:700, color:n?.color||C.gris }}>{prom!==null?`${pct}%`:"—"} {n?`· ${n.label}`:""}</span>
+                                <span style={{ fontSize:11, fontWeight:700, color:n?.color||C.gris }}>{fmtPunt(prom,2)} {n?`· ${n.label}`:""}</span>
                               </div>
                               <div style={{ height:8, background:C.fondo, borderRadius:4, overflow:"hidden" }}>
                                 <div style={{ width:`${pct}%`, height:"100%", background:n?.color||pColor, borderRadius:4, transition:"width 0.4s" }}/>
@@ -2274,7 +2560,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                         return diag?.datosEntrada||{};
                       })());
                       if (prom !== null && a5to100(prom) < 30) {
-                        alertas.push({ empresa: p.empresa, tipo: "dimension", detalle: `${d.nombre}: ${a5to100(prom)}%`, color: "#E74C3C" });
+                        alertas.push({ empresa: p.empresa, tipo: "dimension", detalle: `${d.nombre}: ${fmtPunt(prom)}`, color: "#E74C3C" });
                       }
                     });
                     // Diagnóstico incompleto (tiene preguntas sin responder)
@@ -2389,14 +2675,14 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                                   const pct=prom!==null?a5to100(prom):null;
                                   return <td key={di} style={{ padding:"10px 8px", textAlign:"center" }}>
                                     {n ? <div style={{ background:`${n.color}22`, borderRadius:6, padding:"4px 0" }}>
-                                      <div style={{ fontSize:12, fontWeight:800, color:n.color }}>{pct}%</div>
+                                      <div style={{ fontSize:12, fontWeight:800, color:n.color }}>{fmtPunt(prom,2)}</div>
                                       <div style={{ fontSize:8, color:n.color }}>{n.label}</div>
                                     </div> : <span style={{ color:C.grisCl }}>—</span>}
                                   </td>;
                                 })}
                                 {(() => { const n=getNivel(promGral); const pct=a5to100(promGral);
                                   return <td style={{ padding:"10px 8px", textAlign:"center" }}>
-                                    <div style={{ fontSize:13, fontWeight:800, color:n.color }}>{pct}%</div>
+                                    <div style={{ fontSize:13, fontWeight:800, color:n.color }}>{fmtPunt(promGral,2)}</div>
                                   </td>;
                                 })()}
                               </tr>
@@ -2446,7 +2732,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                                 <span style={{ fontSize:12, fontWeight:600, color:C.oscuro }}>{r.nombre}<span style={{fontWeight:400,color:C.gris}}> · {r.pais}</span></span>
                                 <div style={{ display:"flex", gap:12, alignItems:"center" }}>
                                   <span style={{ fontSize:11, color:C.gris }}>{r.count} prov.</span>
-                                  <span style={{ fontSize:11, fontWeight:700, color:n.color }}>{pct}% prom.</span>
+                                  <span style={{ fontSize:11, fontWeight:700, color:n.color }}>{fmtPunt(r.prom,2)} prom.</span>
                                 </div>
                               </div>
                               <div style={{ height:14, background:C.fondo, borderRadius:7, overflow:"hidden" }}>
@@ -2460,33 +2746,51 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                   );
                 })()}
 
-                {/* ── 6. COMPARATIVO PROVEEDORES ── */}
+                {/* ── 6. PUNTAJES POR EMPRESA (todas las dimensiones) ── */}
                 <div style={{ background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:14, overflow:"hidden", marginTop:16 }}>
-                  <div style={{ padding:"12px 16px", background:C.fondo, fontSize:12, fontWeight:700, color:C.gris, textTransform:"uppercase", letterSpacing:1 }}>COMPARATIVO PROVEEDORES</div>
+                  <div style={{ padding:"12px 16px", background:C.fondo, display:"flex", alignItems:"baseline", gap:10, flexWrap:"wrap" }}>
+                    <span style={{ fontSize:12, fontWeight:700, color:C.gris, textTransform:"uppercase", letterSpacing:1 }}>PUNTAJES POR EMPRESA</span>
+                    <span style={{ fontSize:11, color:C.grisCl }}>Puntaje de cada dimensión por empresa · si ya tiene diagnóstico final, se muestra debajo con →</span>
+                  </div>
                   <div style={{ overflowX:"auto" }}>
-                    <table style={{ width:"100%", borderCollapse:"collapse", minWidth:400 }}>
+                    <table style={{ width:"100%", borderCollapse:"collapse", minWidth:200 + dims.length*92 + 200 }}>
                       <thead>
                         <tr style={{ background:`${pColor}08` }}>
-                          <th style={{ padding:"8px 12px", textAlign:"left", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}` }}>Empresa</th>
-                          <th style={{ padding:"8px 8px", textAlign:"center", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}` }}>Base</th>
-                          <th style={{ padding:"8px 8px", textAlign:"center", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}` }}>Final</th>
+                          <th style={{ padding:"8px 12px", textAlign:"left", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}`, position:"sticky", left:0, background:C.fondo }}>Empresa</th>
+                          {dims.map(dim=>(
+                            <th key={dim.id} style={{ padding:"8px 6px", textAlign:"center", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}`, lineHeight:1.2, minWidth:84 }}>{dim.nombre}</th>
+                          ))}
+                          <th style={{ padding:"8px 8px", textAlign:"center", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}` }}>Puntaje general</th>
                           <th style={{ padding:"8px 8px", textAlign:"center", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}` }}>Var.</th>
                           <th style={{ padding:"8px 8px", textAlign:"center", fontSize:10, color:C.gris, fontWeight:700, textTransform:"uppercase", borderBottom:`1px solid ${C.borde}` }}>Estado</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {entradasConPG.sort((a,b)=>b.pg-a.pg).map((p,i)=>{
+                        {[...entradasConPG].sort((a,b)=>a.empresa.localeCompare(b.empresa,"es",{sensitivity:"base",numeric:true})).map((p,i)=>{
                           const nv=getNivel(p.pg);
-                          const pgF=p.pgS; const delta=pgF!==null?a5to100(pgF)-a5to100(p.pg):null;
+                          const pgF=p.pgS; const delta=pgF!==null?(pgF-p.pg):null;
                           return (
                             <tr key={i} style={{ borderBottom:`1px solid ${C.borde}` }}
                               onMouseEnter={e=>setTooltip({x:e.clientX,y:e.clientY,text:`${p.empresa} · Consultor: ${p.consultor}`})}
                               onMouseLeave={()=>setTooltip(null)}>
-                              <td style={{ padding:"8px 12px", fontSize:12, color:C.oscuro, fontWeight:600 }}>{p.empresa}</td>
-                              <td style={{ padding:"8px 8px", textAlign:"center", fontSize:13, fontWeight:800, color:nv.color }}>{a5to100(p.pg)}%</td>
-                              <td style={{ padding:"8px 8px", textAlign:"center", fontSize:13, fontWeight:800, color:pgF!==null?getNivel(pgF).color:C.grisCl }}>{pgF!==null?`${a5to100(pgF)}%`:"—"}</td>
-                              <td style={{ padding:"8px 8px", textAlign:"center", fontSize:12, fontWeight:700, color:delta!==null?(delta>=0?"#16A085":"#E74C3C"):C.grisCl }}>{delta!==null?`${delta>=0?"+":""}${delta}`:""}</td>
-                              <td style={{ padding:"8px 8px", textAlign:"center" }}>
+                              <td style={{ padding:"8px 12px", fontSize:12, color:C.oscuro, fontWeight:600, position:"sticky", left:0, background:C.blanco }}>{p.empresa}</td>
+                              {p.dims.map(({dim,val},di)=>{
+                                const nI = val!==null?getNivel(val):null;
+                                const vF = p.dimsS ? p.dimsS[di]?.val : null;
+                                const nF = vF!==null&&vF!==undefined?getNivel(vF):null;
+                                return (
+                                  <td key={dim.id} style={{ padding:"6px 6px", textAlign:"center" }}>
+                                    <div style={{ fontSize:13, fontWeight:800, color:nI?nI.color:C.grisCl }}>{fmtPunt(val)}</div>
+                                    {nF && <div style={{ fontSize:10.5, fontWeight:700, color:nF.color }}>→ {fmtPunt(vF)}</div>}
+                                  </td>
+                                );
+                              })}
+                              <td style={{ padding:"6px 8px", textAlign:"center" }}>
+                                <div style={{ fontSize:13, fontWeight:800, color:nv.color }}>{fmtPunt(p.pg,2)}</div>
+                                {pgF!==null && <div style={{ fontSize:10.5, fontWeight:700, color:getNivel(pgF).color }}>→ {fmtPunt(pgF,2)}</div>}
+                              </td>
+                              <td style={{ padding:"6px 8px", textAlign:"center", fontSize:12, fontWeight:700, color:delta!==null?(delta>=0?"#16A085":"#E74C3C"):C.grisCl }}>{delta!==null?fmtVar(delta):"—"}</td>
+                              <td style={{ padding:"6px 8px", textAlign:"center" }}>
                                 <span style={{ fontSize:9, fontWeight:700, padding:"2px 6px", borderRadius:4,
                                   background:p.estado==="Validado"?"#EAF7F2":p.estado==="Descartado"?"#FFF0F0":"#FFFBF0",
                                   color:p.estado==="Validado"?"#16A085":p.estado==="Descartado"?"#E74C3C":"#A07820"
@@ -2690,11 +2994,11 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                           <div style={{ fontSize:10, fontWeight:700, color:dInicial?C.azul:C.grisCl, textTransform:"uppercase", letterSpacing:1, marginBottom:10 }}>📋 DIAGNÓSTICO INICIAL</div>
                           {dInicial ? (
                             <div>
-                              <div style={{ fontSize:28, fontWeight:800, color:nvI?.color, lineHeight:1 }}>{a5to100(pgI)}%</div>
+                              <div style={{ fontSize:28, fontWeight:800, color:nvI?.color, lineHeight:1 }}>{fmtPunt(pgI,2)}</div>
                               <div style={{ fontSize:12, color:nvI?.color, fontWeight:700, marginBottom:6 }}>{nvI?.label}</div>
                               <div style={{ fontSize:11, color:C.gris, marginBottom:10 }}>{new Date(dInicial.fechaGuardado).toLocaleDateString("es-CL",{day:"2-digit",month:"short",year:"numeric"})}</div>
                               {/* Barras rápidas */}
-                              {dims.map(dim=>{ const v=pdim(dim,dInicial.datosEntrada||{}); const pct=v!==null?a5to100(v):0; return <div key={dim.id} style={{marginBottom:4}}><div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:C.gris,marginBottom:1}}><span>{dim.nombre}</span><span style={{fontWeight:700}}>{pct}%</span></div><div style={{height:3,background:C.fondo,borderRadius:2,overflow:"hidden"}}><div style={{width:`${pct}%`,height:"100%",background:pColor}}/></div></div>; })}
+                              {dims.map(dim=>{ const v=pdim(dim,dInicial.datosEntrada||{}); const pct=v!==null?a5to100(v):0; return <div key={dim.id} style={{marginBottom:4}}><div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:C.gris,marginBottom:1}}><span>{dim.nombre}</span><span style={{fontWeight:700}}>{fmtPunt(v)}</span></div><div style={{height:3,background:C.fondo,borderRadius:2,overflow:"hidden"}}><div style={{width:`${pct}%`,height:"100%",background:pColor}}/></div></div>; })}
                               {!esExterno && <div style={{ display:"flex", gap:6, marginTop:10 }}>
                                 <button onClick={()=>onAbrirDiag(dInicial)} style={{ flex:1, padding:"7px 10px", background:`${C.azul}12`, border:`1px solid ${C.azul}33`, borderRadius:7, color:C.azul, fontSize:12, fontWeight:700, cursor:"pointer" }}>Ver / Editar</button>
                                 <button title="Eliminar diagnóstico inicial" onClick={()=>{ if(window.confirm("¿Eliminar el diagnóstico inicial? No se puede deshacer.")) onEliminarDiag(dInicial.id); }} style={{ padding:"7px 10px", background:"#fff5f5", border:"1px solid #fcc", borderRadius:7, color:"#E74C3C", fontSize:12, cursor:"pointer" }}>🗑</button>
@@ -2711,10 +3015,10 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
                           <div style={{ fontSize:10, fontWeight:700, color:dFinal?C.verde:C.grisCl, textTransform:"uppercase", letterSpacing:1, marginBottom:10 }}>📊 DIAGNÓSTICO FINAL</div>
                           {dFinal ? (
                             <div>
-                              <div style={{ fontSize:28, fontWeight:800, color:nvF?.color, lineHeight:1 }}>{a5to100(pgF)}%</div>
+                              <div style={{ fontSize:28, fontWeight:800, color:nvF?.color, lineHeight:1 }}>{fmtPunt(pgF,2)}</div>
                               <div style={{ fontSize:12, color:nvF?.color, fontWeight:700, marginBottom:6 }}>{nvF?.label}</div>
                               <div style={{ fontSize:11, color:C.gris, marginBottom:10 }}>{new Date(dFinal.fechaGuardado).toLocaleDateString("es-CL",{day:"2-digit",month:"short",year:"numeric"})}</div>
-                              {dims.map(dim=>{ const v=pdim(dim, Object.keys(dFinal.datosSalida||{}).length>0 ? dFinal.datosSalida : (dFinal.datosEntrada||{})); const pct=v!==null?a5to100(v):0; return <div key={dim.id} style={{marginBottom:4}}><div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:C.gris,marginBottom:1}}><span>{dim.nombre}</span><span style={{fontWeight:700}}>{pct}%</span></div><div style={{height:3,background:C.fondo,borderRadius:2,overflow:"hidden"}}><div style={{width:`${pct}%`,height:"100%",background:C.verde}}/></div></div>; })}
+                              {dims.map(dim=>{ const v=pdim(dim, Object.keys(dFinal.datosSalida||{}).length>0 ? dFinal.datosSalida : (dFinal.datosEntrada||{})); const pct=v!==null?a5to100(v):0; return <div key={dim.id} style={{marginBottom:4}}><div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:C.gris,marginBottom:1}}><span>{dim.nombre}</span><span style={{fontWeight:700}}>{fmtPunt(v)}</span></div><div style={{height:3,background:C.fondo,borderRadius:2,overflow:"hidden"}}><div style={{width:`${pct}%`,height:"100%",background:C.verde}}/></div></div>; })}
                               {!esExterno && <div style={{ display:"flex", gap:6, marginTop:10 }}>
                                 <button onClick={()=>onAbrirDiag(dFinal)} style={{ flex:1, padding:"7px 10px", background:`${C.verde}12`, border:`1px solid ${C.verde}33`, borderRadius:7, color:C.verde, fontSize:12, fontWeight:700, cursor:"pointer" }}>Ver / Editar</button>
                                 <button title="Eliminar diagnóstico final" onClick={()=>{ if(window.confirm("¿Eliminar el diagnóstico final? No se puede deshacer.")) onEliminarDiag(dFinal.id); }} style={{ padding:"7px 10px", background:"#fff5f5", border:"1px solid #fcc", borderRadius:7, color:"#E74C3C", fontSize:12, cursor:"pointer" }}>🗑</button>
@@ -3157,7 +3461,7 @@ function FichaDiagnostico({ dims, infoGeneral, datosE, datosS, indE, indS, progr
                     <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))", gap:16 }}>
                       <div>
                         <div style={{ fontSize:10, color:"rgba(255,255,255,0.5)", textTransform:"uppercase", letterSpacing:1, marginBottom:4 }}>Puntaje General</div>
-                        <div style={{ fontSize:36, fontWeight:800 }}>{pgActivo!==null?`${a5to100(pgActivo)}%`:"—"}</div>
+                        <div style={{ fontSize:36, fontWeight:800 }}>{pgActivo!==null?`${fmtPunt(pgActivo,2)}`:"—"}</div>
                       </div>
                       <div>
                         <div style={{ fontSize:10, color:"rgba(255,255,255,0.5)", textTransform:"uppercase", letterSpacing:1, marginBottom:4 }}>Nivel de Madurez</div>
@@ -3199,7 +3503,7 @@ function FichaDiagnostico({ dims, infoGeneral, datosE, datosS, indE, indS, progr
                           <span style={{ fontSize:13, color:C.oscuro, fontWeight:600 }}>{d.nombre}</span>
                           <div style={{ display:"flex", alignItems:"center", gap:8 }}>
                             {ie2 && <span style={{ fontSize:11, color:C.gris }}>{d.indicadorObjetivo.label.split("(")[0].trim()}: <strong style={{color:C.oscuro}}>{ie2}</strong></span>}
-                            {n && <span style={{ fontSize:12, fontWeight:700, color:n.color, background:`${n.color}15`, padding:"2px 9px", borderRadius:5 }}>{pct}% · {n.label}</span>}
+                            {n && <span style={{ fontSize:12, fontWeight:700, color:n.color, background:`${n.color}15`, padding:"2px 9px", borderRadius:5 }}>{fmtPunt(pActivo)} · {n.label}</span>}
                           </div>
                         </div>
                         <div style={{ height:7, background:C.fondo, borderRadius:4, overflow:"hidden" }}>
@@ -3222,13 +3526,13 @@ function FichaDiagnostico({ dims, infoGeneral, datosE, datosS, indE, indS, progr
                       <div style={{ background:`${C.verde}0A`, border:`1px solid ${C.verde}33`, borderRadius:10, padding:16 }}>
                         <div style={{ fontSize:12, fontWeight:700, color:C.verde, marginBottom:8 }}>✓ Principales Fortalezas</div>
                         {interpActivo2.fortalezas.map(f=>(
-                          <div key={f.d.id} style={{ fontSize:13, color:C.oscuro, marginBottom:4 }}>{f.d.nombre} <span style={{ color:C.gris, fontSize:11 }}>({a5to100(f.prom)}%)</span></div>
+                          <div key={f.d.id} style={{ fontSize:13, color:C.oscuro, marginBottom:4 }}>{f.d.nombre} <span style={{ color:C.gris, fontSize:11 }}>({fmtPunt(f.prom)})</span></div>
                         ))}
                       </div>
                       <div style={{ background:"#FFF3E8", border:"1px solid #E67E2233", borderRadius:10, padding:16 }}>
                         <div style={{ fontSize:12, fontWeight:700, color:"#D17A1F", marginBottom:8 }}>⚠ Principales Brechas</div>
                         {interpActivo2.brechas.map(f=>(
-                          <div key={f.d.id} style={{ fontSize:13, color:C.oscuro, marginBottom:4 }}>{f.d.nombre} <span style={{ color:C.gris, fontSize:11 }}>({a5to100(f.prom)}%)</span></div>
+                          <div key={f.d.id} style={{ fontSize:13, color:C.oscuro, marginBottom:4 }}>{f.d.nombre} <span style={{ color:C.gris, fontSize:11 }}>({fmtPunt(f.prom)})</span></div>
                         ))}
                       </div>
                       <div style={{ background:`${C.azul}0A`, border:`1px solid ${C.azul}33`, borderRadius:10, padding:16 }}>
@@ -3264,7 +3568,7 @@ function FichaDiagnostico({ dims, infoGeneral, datosE, datosS, indE, indS, progr
 }
 
 function ComparativoView({ dims, infoGeneral, datosE, datosS, indE, indS, pgE, pgS, nivelE, nivelS, conclusion }) {
-  const deltaPct = (pgE!==null&&pgS!==null) ? a5to100(pgS)-a5to100(pgE) : null;
+  const deltaPct = (pgE!==null&&pgS!==null) ? (pgS-pgE) : null; // diferencia de puntaje
   const brechaG = calcBrecha(pgE, pgS);
   return (
     <>
@@ -3274,17 +3578,17 @@ function ComparativoView({ dims, infoGeneral, datosE, datosS, indE, indS, pgE, p
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:14 }}>
           <div style={{ background:`${C.azul}0A`, border:`1px solid ${C.azul}33`, borderRadius:10, padding:16, textAlign:"center" }}>
             <div style={{ fontSize:10, color:C.gris, textTransform:"uppercase", letterSpacing:1, marginBottom:6 }}>Puntaje Inicial</div>
-            <div style={{ fontSize:30, fontWeight:800, color:C.azul }}>{a5to100(pgE)}%</div>
+            <div style={{ fontSize:30, fontWeight:800, color:C.azul }}>{fmtPunt(pgE,2)}</div>
             <div style={{ fontSize:11, color:nivelE?.color, fontWeight:700 }}>{nivelE?.label}</div>
           </div>
           <div style={{ background:`${C.verde}0A`, border:`1px solid ${C.verde}33`, borderRadius:10, padding:16, textAlign:"center" }}>
             <div style={{ fontSize:10, color:C.gris, textTransform:"uppercase", letterSpacing:1, marginBottom:6 }}>Puntaje Final</div>
-            <div style={{ fontSize:30, fontWeight:800, color:C.verde }}>{a5to100(pgS)}%</div>
+            <div style={{ fontSize:30, fontWeight:800, color:C.verde }}>{fmtPunt(pgS,2)}</div>
             <div style={{ fontSize:11, color:nivelS?.color, fontWeight:700 }}>{nivelS?.label}</div>
           </div>
           <div style={{ background:"#F5F0FA", border:"1px solid #9B59B633", borderRadius:10, padding:16, textAlign:"center" }}>
             <div style={{ fontSize:10, color:C.gris, textTransform:"uppercase", letterSpacing:1, marginBottom:6 }}>Variación Total</div>
-            <div style={{ fontSize:30, fontWeight:800, color:deltaPct>=0?"#9B59B6":"#E74C3C" }}>{deltaPct>=0?"+":""}{deltaPct} pts</div>
+            <div style={{ fontSize:30, fontWeight:800, color:deltaPct>=0?"#9B59B6":"#E74C3C" }}>{fmtVar(deltaPct)}</div>
             <div style={{ fontSize:11, color:C.gris }}>{brechaG!==null?`${brechaG.toFixed(0)}% de brecha cerrada`:"—"}</div>
           </div>
         </div>
@@ -3297,13 +3601,13 @@ function ComparativoView({ dims, infoGeneral, datosE, datosS, indE, indS, pgE, p
         </div>
         {dims.map((d,i)=>{
           const pe=pdim(d,datosE); const ps=pdim(d,datosS);
-          const delta = (pe!==null&&ps!==null) ? a5to100(ps)-a5to100(pe) : null;
+          const delta = (pe!==null&&ps!==null) ? (ps-pe) : null;
           return (
             <div key={d.id} style={{ display:"grid", gridTemplateColumns:"2fr 1fr 1fr 1fr", padding:"12px 20px", borderBottom:i<dims.length-1?`1px solid ${C.borde}`:"none", alignItems:"center" }}>
               <span style={{ fontSize:13, color:C.oscuro }}>{d.nombre}</span>
-              <span style={{ textAlign:"center", fontSize:13, color:C.azul, fontWeight:700 }}>{pe!==null?`${a5to100(pe)}%`:"—"}</span>
-              <span style={{ textAlign:"center", fontSize:13, color:C.verde, fontWeight:700 }}>{ps!==null?`${a5to100(ps)}%`:"—"}</span>
-              <span style={{ textAlign:"center", fontSize:13, fontWeight:800, color:delta>=0?"#16A085":"#E74C3C" }}>{delta!==null?`${delta>=0?"+":""}${delta} pts`:"—"}</span>
+              <span style={{ textAlign:"center", fontSize:13, color:C.azul, fontWeight:700 }}>{pe!==null?`${fmtPunt(pe)}`:"—"}</span>
+              <span style={{ textAlign:"center", fontSize:13, color:C.verde, fontWeight:700 }}>{ps!==null?`${fmtPunt(ps)}`:"—"}</span>
+              <span style={{ textAlign:"center", fontSize:13, fontWeight:800, color:delta>=0?"#16A085":"#E74C3C" }}>{delta!==null?fmtVar(delta):"—"}</span>
             </div>
           );
         })}
@@ -3550,10 +3854,10 @@ function formatearWeb(w) {
 
 // Tramos de color FIJOS (se usan igual en barras, tarjetas, etiquetas y leyenda de la ficha)
 const TRAMOS_FICHA = [
-  { max: 25,  rango: "0–25%",   label: "Crítico",       color: "#D64545", texto: "#B03030" },
-  { max: 50,  rango: "26–50%",  label: "Inicial",       color: "#E8832A", texto: "#B5560E" },
-  { max: 75,  rango: "51–75%",  label: "En desarrollo", color: "#E3B505", texto: "#8A6A00" },
-  { max: 100, rango: "76–100%", label: "Consolidado",   color: "#2E9E5B", texto: "#1E7A44" },
+  { max: 25,  rango: "1.0–2.0",   label: "Crítico",       color: "#D64545", texto: "#B03030" },
+  { max: 50,  rango: "2.1–3.0",  label: "Inicial",       color: "#E8832A", texto: "#B5560E" },
+  { max: 75,  rango: "3.1–4.0",  label: "En desarrollo", color: "#E3B505", texto: "#8A6A00" },
+  { max: 100, rango: "4.1–5.0", label: "Consolidado",   color: "#2E9E5B", texto: "#1E7A44" },
 ];
 const tramoFicha = (pct) => TRAMOS_FICHA.find(t => pct <= t.max) || TRAMOS_FICHA[TRAMOS_FICHA.length - 1];
 
@@ -3566,8 +3870,8 @@ function generarSintesisMentoria(dims, datos, nombreEmpresa) {
   const peor = orden[0], mejor = orden[orden.length - 1];
   const sujeto = nombreEmpresa || "La empresa";
 
-  let s1 = `${sujeto} alcanza ${pgPct}% de madurez (${tramoFicha(pgPct).label.toLowerCase()})`;
-  s1 += mejor.d !== peor.d ? `, con su mejor desempeño en ${mejor.d.nombre} (${mejor.pct}%).` : ".";
+  let s1 = `${sujeto} alcanza un puntaje de ${fmtPunt(pglobal(dims, datos || {}), 2)} (${tramoFicha(pgPct).label.toLowerCase()})`;
+  s1 += mejor.d !== peor.d ? `, con su mejor desempeño en ${mejor.d.nombre} (${fmtPunt(mejor.prom)}).` : ".";
 
   const respondidas = peor.d.preguntas
     .filter(p => p.cuentaParaPuntaje !== false && typeof (datos || {})[p.id] === "number")
@@ -3577,8 +3881,8 @@ function generarSintesisMentoria(dims, datos, nombreEmpresa) {
   const descMin = desc ? desc.charAt(0).toLowerCase() + desc.slice(1) : "";
 
   const s2 = peor.pct >= 76
-    ? `Todas sus dimensiones superan el 75%; la de menor puntaje es ${peor.d.nombre} (${peor.pct}%).`
-    : `Su mayor brecha está en ${peor.d.nombre} (${peor.pct}%)${descMin ? `: ${descMin}` : ""}.`;
+    ? `Todas sus dimensiones superan los 4 puntos; la de menor puntaje es ${peor.d.nombre} (${fmtPunt(peor.prom)}).`
+    : `Su mayor brecha está en ${peor.d.nombre} (${fmtPunt(peor.prom)})${descMin ? `: ${descMin}` : ""}.`;
 
   const crit = debil ? criterioUtil(debil.criterio) : "";
   const s3 = crit
@@ -3654,7 +3958,7 @@ function buildFichaMentorHTML(dims, infoGeneral, datosE, indE, programa, objetiv
     return `<div style="margin-bottom:11px;">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:4px;">
         <span style="font-size:22px;color:#fff;font-weight:${esDebil?"700":"400"};line-height:1.25;flex:1;">${d.nombre}</span>
-        <span style="font-size:22px;font-weight:700;color:#fff;flex-shrink:0;white-space:nowrap;">${pct}%</span>
+        <span style="font-size:22px;font-weight:700;color:#fff;flex-shrink:0;white-space:nowrap;">${fmtPunt(prom)}</span>
       </div>
       <div style="height:11px;background:rgba(255,255,255,0.18);border-radius:6px;">
         <div style="height:100%;width:${pct}%;background:${tramo.color};border-radius:6px;"></div>
@@ -3667,7 +3971,7 @@ function buildFichaMentorHTML(dims, infoGeneral, datosE, indE, programa, objetiv
   </div>`;
 
   // ── ÁREAS A TRABAJAR EN LA MENTORÍA (solo la frase, con viñeta de color) ──
-  const renderAreaCard = ({ d, pct, tramo, respuestas, tipoArea }, esPrincipal) => {
+  const renderAreaCard = ({ d, prom, pct, tramo, respuestas, tipoArea }, esPrincipal) => {
     const badge = esPrincipal
       ? `<span style="font-size:18px;background:#fff;color:${pDark};font-weight:700;padding:3px 12px;border-radius:6px;margin-top:7px;display:inline-block;">${tipoArea==="oportunidad"?"Área de oportunidad":"Dolor principal"}</span>`
       : "";
@@ -3687,7 +3991,7 @@ function buildFichaMentorHTML(dims, infoGeneral, datosE, indE, programa, objetiv
           ${badge}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:${fPct}px;font-weight:800;color:#fff;line-height:1;">${pct}%</div>
+          <div style="font-size:${fPct}px;font-weight:800;color:#fff;line-height:1;">${fmtPunt(prom)}</div>
           <div style="display:inline-block;margin-top:7px;background:#fff;color:${tramo.texto};font-size:${esPrincipal?18:15}px;font-weight:700;padding:2px 12px;border-radius:20px;">${tramo.label}</div>
         </div>
       </div>
@@ -3702,16 +4006,16 @@ function buildFichaMentorHTML(dims, infoGeneral, datosE, indE, programa, objetiv
   const areasSecundariasHTML = areasSecundarias.map(a => renderAreaCard(a, false)).join("");
 
   // ── FORTALEZAS (el % usa el color de su tramo) ──
-  const fortalezasHTML = areasFortaleza.slice(0,4).map(({ d, pct, tramo }) =>
+  const fortalezasHTML = areasFortaleza.slice(0,4).map(({ d, prom, pct, tramo }) =>
     `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 18px;background:#fff;border:1px solid #DCE5EE;border-radius:11px;">
       <span style="font-size:22px;font-weight:600;color:#1C2B3A;">${d.nombre}</span>
-      <span style="font-size:22px;font-weight:700;color:${tramo.texto};">${pct}%</span>
+      <span style="font-size:22px;font-weight:700;color:${tramo.texto};">${fmtPunt(prom)}</span>
     </div>`
   ).join("");
 
   // Espacio para el logo del programa: muestra el logo; si no hay (o no carga), deja un recuadro rotulado
   const logoProgramaHTML = `<div style="display:flex;align-items:center;flex-shrink:0;">
-      ${logoPrograma ? `<img src="${logoPrograma}" alt="" style="height:52px;max-width:230px;object-fit:contain;background:#fff;border-radius:10px;padding:5px 14px;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"/>` : ""}
+      ${logoPrograma ? `<img src="${logoPrograma}" ${/^data:/.test(logoPrograma)?"":'crossorigin="anonymous" '}alt="" style="height:52px;max-width:230px;object-fit:contain;background:#fff;border-radius:10px;padding:5px 14px;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"/>` : ""}
       <div style="display:${logoPrograma?"none":"flex"};height:52px;min-width:170px;padding:0 18px;border:2px dashed rgba(255,255,255,0.5);border-radius:10px;align-items:center;justify-content:center;font-size:14px;letter-spacing:1px;color:rgba(255,255,255,0.8);">LOGO ${nombrePrograma.toUpperCase()}</div>
     </div>`;
 
@@ -3762,9 +4066,9 @@ function buildFichaMentorHTML(dims, infoGeneral, datosE, indE, programa, objetiv
     </div>
 
     <div style="background:${pDark};border-radius:18px;padding:22px 30px;">
-      <div style="font-size:18px;font-weight:700;color:#C9E3F6;letter-spacing:2px;margin-bottom:8px;">MADUREZ GENERAL</div>
+      <div style="font-size:18px;font-weight:700;color:#C9E3F6;letter-spacing:2px;margin-bottom:8px;">PUNTAJE GENERAL</div>
       <div style="display:flex;align-items:flex-end;gap:18px;margin-bottom:18px;">
-        <div style="font-size:76px;font-weight:800;color:${tramoG?tramoG.color:"#fff"};line-height:1;">${pgPct!==null?pgPct:"—"}%</div>
+        <div style="font-size:76px;font-weight:800;color:${tramoG?tramoG.color:"#fff"};line-height:1;">${fmtPunt(pg,2)}</div>
         ${tramoG?`<div style="font-size:27px;font-weight:700;color:${tramoG.color};margin-bottom:14px;">${tramoG.label}</div>`:""}
       </div>
       ${dimBarras}
@@ -3840,7 +4144,7 @@ function buildFichaIndividualHTML(dims, infoGeneral, datos, inds, programa, esSa
     return `<div style="margin-bottom:16px;">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:5px;">
         <span style="font-size:22px;color:#fff;font-weight:${esDebil?"700":"400"};opacity:${esDebil?"1":"0.8"};line-height:1.25;flex:1;">${d.nombre}</span>
-        <span style="font-size:22px;font-weight:700;color:#fff;flex-shrink:0;">${pct}%</span>
+        <span style="font-size:22px;font-weight:700;color:#fff;flex-shrink:0;">${fmtPunt(p)}</span>
       </div>
       <div style="height:11px;background:rgba(255,255,255,0.15);border-radius:6px;">
         <div style="height:100%;width:${pct}%;background:${n?.color||"rgba(255,255,255,0.7)"};border-radius:6px;"></div>
@@ -3852,16 +4156,16 @@ function buildFichaIndividualHTML(dims, infoGeneral, datos, inds, programa, esSa
     const p = pdim(d,datos||{}); const n=p!==null?getNivel(p):null; const pct=p!==null?a5to100(p):0;
     return `<tr>
       <td style="padding:14px 18px;border-bottom:1px solid #EEF3F8;font-size:22px;font-weight:600;">${d.nombre}</td>
-      <td style="padding:14px 18px;border-bottom:1px solid #EEF3F8;text-align:center;font-size:22px;font-weight:700;color:${n?n.color:"#999"};">${pct}%</td>
+      <td style="padding:14px 18px;border-bottom:1px solid #EEF3F8;text-align:center;font-size:22px;font-weight:700;color:${n?n.color:"#999"};">${fmtPunt(p)}</td>
       <td style="padding:14px 18px;border-bottom:1px solid #EEF3F8;text-align:center;">${n?`<span style="background:${n.color}18;color:${n.color};font-weight:700;padding:5px 16px;border-radius:6px;font-size:18px;">${n.label}</span>`:"—"}</td>
     </tr>`;
   }).join("");
 
   const fortalezasHTML = interp ? interp.fortalezas.map(f=>
-    `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><span style="color:#3BAD8A;font-weight:700;font-size:20px;">✓</span><span style="font-size:19px;color:#1C2B3A;">${f.d.nombre} <span style="color:#3BAD8A;font-weight:600;">(${a5to100(f.prom)}%)</span></span></div>`
+    `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><span style="color:#3BAD8A;font-weight:700;font-size:20px;">✓</span><span style="font-size:19px;color:#1C2B3A;">${f.d.nombre} <span style="color:#3BAD8A;font-weight:600;">(${fmtPunt(f.prom)})</span></span></div>`
   ).join("") : "";
   const brechasHTML = interp ? interp.brechas.map(f=>
-    `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><span style="color:#E67E22;font-weight:700;font-size:20px;">▲</span><span style="font-size:19px;color:#1C2B3A;">${f.d.nombre} <span style="color:#E67E22;font-weight:600;">(${a5to100(f.prom)}%)</span></span></div>`
+    `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><span style="color:#E67E22;font-weight:700;font-size:20px;">▲</span><span style="font-size:19px;color:#1C2B3A;">${f.d.nombre} <span style="color:#E67E22;font-weight:600;">(${fmtPunt(f.prom)})</span></span></div>`
   ).join("") : "";
   const prioridadesHTML = interp ? interp.prioritarias.map(f=>
     `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><span style="color:${pColor};font-weight:700;font-size:20px;">›</span><span style="font-size:19px;color:#1C2B3A;">${f.d.nombre}</span></div>`
@@ -3903,7 +4207,7 @@ function buildFichaIndividualHTML(dims, infoGeneral, datos, inds, programa, esSa
   <div style="background:${pDark};border-radius:18px;padding:26px 32px;margin-bottom:22px;display:grid;grid-template-columns:260px 1fr;gap:26px;align-items:center;">
     <div style="text-align:center;border-right:1px solid rgba(255,255,255,0.15);padding-right:26px;">
       <div style="font-size:18px;color:#90C8F0;letter-spacing:2px;margin-bottom:10px;">PUNTAJE GENERAL</div>
-      <div style="font-size:76px;font-weight:800;color:${nivel?nivel.color:"#fff"};line-height:1;">${pg!==null?a5to100(pg):"—"}%</div>
+      <div style="font-size:76px;font-weight:800;color:${nivel?nivel.color:"#fff"};line-height:1;">${fmtPunt(pg,2)}</div>
       ${nivel?`<div style="font-size:20px;font-weight:700;color:${nivel.color};margin-top:8px;">${nivel.label}</div>`:""}
       <div style="margin-top:14px;height:6px;background:rgba(255,255,255,0.1);border-radius:5px;overflow:hidden;">
         <div style="height:100%;width:${pg!==null?a5to100(pg):0}%;background:${nivel?nivel.color:"#fff"};border-radius:5px;"></div>
@@ -3960,7 +4264,7 @@ function buildComparativoHTML(dims, infoGeneral, datosE, datosS, indE, indS, pro
   const pColor = programa?.color || "#2B7BBF";
   const pgE = pglobal(dims, datosE||{}); const pgS = pglobal(dims, datosS||{});
   const nivelE = pgE!==null?getNivel(pgE):null; const nivelS = pgS!==null?getNivel(pgS):null;
-  const deltaPct = (pgE!==null&&pgS!==null) ? a5to100(pgS)-a5to100(pgE) : null;
+  const deltaPct = (pgE!==null&&pgS!==null) ? (pgS-pgE) : null; // diferencia de puntaje
   const brechaG = calcBrecha(pgE,pgS);
   const conclusion = generarConclusion(dims, datosE, datosS, infoGeneral.empresa);
   const fecha = new Date().toLocaleDateString("es-CL",{day:"2-digit",month:"long",year:"numeric"});
@@ -3982,7 +4286,7 @@ function buildComparativoHTML(dims, infoGeneral, datosE, datosS, indE, indS, pro
     return `<div style="margin-bottom:10px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">
         <span style="font-size:10.5px;color:rgba(255,255,255,0.9);">${d.nombre}</span>
-        <span style="font-size:10px;font-weight:700;color:#fff;">${pctE}%${pctS!==null?` → ${pctS}%`:""}</span>
+        <span style="font-size:10px;font-weight:700;color:#fff;">${fmtPunt(pe)}${ps!==null?` → ${fmtPunt(ps)}`:""}</span>
       </div>
       <div style="position:relative;height:7px;background:rgba(255,255,255,0.15);border-radius:4px;">
         <div style="position:absolute;left:0;top:0;height:100%;width:${pctE}%;background:rgba(255,255,255,0.45);border-radius:4px;"></div>
@@ -3993,13 +4297,13 @@ function buildComparativoHTML(dims, infoGeneral, datosE, datosS, indE, indS, pro
 
   const tablaFilas = dims.map(d => {
     const pe=pdim(d,datosE||{}); const ps=pdim(d,datosS||{});
-    const delta = (pe!==null&&ps!==null)?a5to100(ps)-a5to100(pe):null;
+    const delta = (pe!==null&&ps!==null)?(ps-pe):null;
     const nE = pe!==null?getNivel(pe):null; const nS = ps!==null?getNivel(ps):null;
     return `<tr>
       <td style="padding:10px 12px;border-bottom:1px solid #EEF3F8;font-size:11px;font-weight:600;">${d.nombre}</td>
-      <td style="padding:10px 12px;border-bottom:1px solid #EEF3F8;text-align:center;font-size:11px;font-weight:700;color:${nE?nE.color:"#999"};">${pe!==null?a5to100(pe)+"%":"—"}</td>
-      <td style="padding:10px 12px;border-bottom:1px solid #EEF3F8;text-align:center;font-size:11px;font-weight:700;color:${nS?nS.color:"#999"};">${ps!==null?a5to100(ps)+"%":"—"}</td>
-      <td style="padding:10px 12px;border-bottom:1px solid #EEF3F8;text-align:center;">${delta!==null?`<span style="background:${delta>=0?"#EAF7F2":"#FFF0F0"};color:${delta>=0?"#16A085":"#E74C3C"};font-weight:700;padding:3px 11px;border-radius:4px;font-size:10.5px;">${delta>=0?"+":""}${delta} pts</span>`:"—"}</td>
+      <td style="padding:10px 12px;border-bottom:1px solid #EEF3F8;text-align:center;font-size:11px;font-weight:700;color:${nE?nE.color:"#999"};">${pe!==null?fmtPunt(pe):"—"}</td>
+      <td style="padding:10px 12px;border-bottom:1px solid #EEF3F8;text-align:center;font-size:11px;font-weight:700;color:${nS?nS.color:"#999"};">${ps!==null?fmtPunt(ps):"—"}</td>
+      <td style="padding:10px 12px;border-bottom:1px solid #EEF3F8;text-align:center;">${delta!==null?`<span style="background:${delta>=0?"#EAF7F2":"#FFF0F0"};color:${delta>=0?"#16A085":"#E74C3C"};font-weight:700;padding:3px 11px;border-radius:4px;font-size:10.5px;">${fmtVar(delta)}</span>`:"—"}</td>
     </tr>`;
   }).join("");
 
@@ -4045,8 +4349,8 @@ function buildComparativoHTML(dims, infoGeneral, datosE, datosS, indE, indS, pro
   <div style="background:#1A2E45;border-radius:10px;padding:16px 20px;margin-bottom:12px;display:grid;grid-template-columns:150px 1fr;gap:22px;align-items:center;">
     <div style="text-align:center;border-right:1px solid rgba(255,255,255,0.15);padding-right:22px;">
       <div style="font-size:8.5px;color:#90C8F0;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Variación total</div>
-      <div style="font-size:34px;font-weight:800;color:${deltaPct!==null?(deltaPct>=0?"#3BAD8A":"#E74C3C"):"#fff"};line-height:1;">${deltaPct!==null?(deltaPct>=0?"+":"")+deltaPct:"—"}${deltaPct!==null?"":""}</div>
-      ${deltaPct!==null?`<div style="font-size:11px;font-weight:700;color:rgba(255,255,255,0.7);margin-top:3px;">puntos</div>`:""}
+      <div style="font-size:34px;font-weight:800;color:${deltaPct!==null?(deltaPct>=0?"#3BAD8A":"#E74C3C"):"#fff"};line-height:1;">${deltaPct!==null?fmtVar(deltaPct):"—"}</div>
+      ${deltaPct!==null?`<div style="font-size:11px;font-weight:700;color:rgba(255,255,255,0.7);margin-top:3px;">de puntaje</div>`:""}
       ${brechaG!==null?`<div style="font-size:10.5px;color:#90C8F0;margin-top:8px;">${brechaG.toFixed(0)}% de brecha cerrada</div>`:""}
     </div>
     <div>${dimBarras}</div>
@@ -4056,12 +4360,12 @@ function buildComparativoHTML(dims, infoGeneral, datosE, datosS, indE, indS, pro
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
     <div style="background:#F5F8FB;border:1px solid #E4EBF2;border-top:4px solid ${pColor};border-radius:10px;padding:14px 16px;text-align:center;">
       <div style="font-size:8.5px;font-weight:700;color:#8A9BB0;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Puntaje inicial</div>
-      <div style="font-size:26px;font-weight:800;color:${pColor};">${pgE!==null?a5to100(pgE):"—"}%</div>
+      <div style="font-size:26px;font-weight:800;color:${pColor};">${fmtPunt(pgE,2)}</div>
       ${nivelE?`<div style="font-size:11px;font-weight:700;color:${nivelE.color};margin-top:2px;">${nivelE.label}</div>`:""}
     </div>
     <div style="background:#F5F8FB;border:1px solid #E4EBF2;border-top:4px solid #3BAD8A;border-radius:10px;padding:14px 16px;text-align:center;">
       <div style="font-size:8.5px;font-weight:700;color:#8A9BB0;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Puntaje final</div>
-      <div style="font-size:26px;font-weight:800;color:#3BAD8A;">${pgS!==null?a5to100(pgS):"—"}%</div>
+      <div style="font-size:26px;font-weight:800;color:#3BAD8A;">${fmtPunt(pgS,2)}</div>
       ${nivelS?`<div style="font-size:11px;font-weight:700;color:${nivelS.color};margin-top:2px;">${nivelS.label}</div>`:""}
     </div>
   </div>
@@ -4871,6 +5175,7 @@ export default function App() {
   const [cargando, setCargando] = useState(true);
   const [proyectoActivo, setProyectoActivo] = useState(null);
   const [diagActivo, setDiagActivo] = useState(null); // {diag, esNuevo}
+  const [avisoPlanilla, setAvisoPlanilla] = useState(null);
   const [dims, setDims] = useState(DIMS_BASE); // arranca con el respaldo hardcodeado; se reemplaza abajo si Supabase responde bien
   const [showBackup, setShowBackup] = useState(false);
   const [importError, setImportError] = useState("");
@@ -5190,8 +5495,28 @@ export default function App() {
       return {...p,diagnosticos:diags};
     });
     saveProyectos(updated);
-    setProyectoActivo(updated.find(p=>p.id===proyectoActivo.id));
+    const progAct = updated.find(p=>p.id===proyectoActivo.id);
+    setProyectoActivo(progAct);
     setDiagActivo({diag:recFinal,esNuevo:false});
+
+    // Informe de cierre: al publicar un diagnóstico FINAL (no borrador), completa su fila en la planilla.
+    if (recFinal.tipo==="salida" && !recFinal._borrador && progAct?.webhookIndicadores) {
+      const ini = diagInicialDeCierre((progAct.diagnosticos||[]).filter(d=>!d._borrador), recFinal);
+      const fila = filaIndicadoresCierre(dims, ini, recFinal);
+      if (fila.empresa) {
+        enviarFilaAPlanilla(progAct.webhookIndicadores, progAct.nombre, fila).then(r=>{
+          setAvisoPlanilla(r.ok ? { c:"#3BAD8A", msg:"✓ Indicadores de cierre enviados a la planilla" + (r.confirmado===false ? " (sin confirmación del navegador)" : "") }
+                                : { c:"#E74C3C", msg:"No se pudo enviar a la planilla: " + (r.detalle||"error") + ". Puedes reenviar desde 📊 Indicadores de cierre." });
+          setTimeout(()=>setAvisoPlanilla(null), 6000);
+        });
+      }
+    }
+  };
+
+  const guardarWebhookIndicadores = (url) => {
+    const updated = proyectos.map(p=>p.id===proyectoActivo.id?{...p,webhookIndicadores:url||undefined}:p);
+    saveProyectos(updated);
+    setProyectoActivo(updated.find(p=>p.id===proyectoActivo.id));
   };
 
   // Aplica actualizaciones a varios diagnósticos de una sola vez (usado por la actualización masiva
@@ -5590,6 +5915,8 @@ export default function App() {
         )}
       </div>
 
+      {avisoPlanilla && <div style={{ position:"fixed", bottom:24, left:24, background:avisoPlanilla.c, color:"#fff", padding:"12px 20px", borderRadius:8, fontSize:13, fontWeight:700, zIndex:900, boxShadow:"0 4px 20px rgba(0,0,0,0.2)", maxWidth:420 }}>{avisoPlanilla.msg}</div>}
+
       {/* BANNER MODO MANTENIMIENTO — visible para todos mientras esté activo */}
       {mantenimientoActivo && (
         <div style={{ background:"#E8A020", padding:"9px 24px", display:"flex", alignItems:"center", justifyContent:"center", gap:10, flexShrink:0, position:"sticky", top:84, zIndex:190 }}>
@@ -5611,7 +5938,7 @@ export default function App() {
           <PantallaProyectos proyectos={proyectos} onSeleccionar={p=>{setProyectoActivo(p);setDiagActivo(null);}} onCrear={crearPrograma} onEditar={editarPrograma} onEliminar={eliminarPrograma}/>
         )}
         {proyectoActivo && !diagActivo && (
-          <VistaPrograma programa={proyectoActivo} dims={dims} onNuevoDiag={()=>setDiagActivo({diag:null,esNuevo:true})} onAbrirDiag={d=>setDiagActivo({diag:d,esNuevo:false})} onEliminarDiag={eliminarDiag} onVolver={esExterno?salirExterno:()=>{setProyectoActivo(null);setDiagActivo(null);}} esAdmin={esAdmin} esExterno={!!esExterno} onDimsGuardados={recargarDims} onActualizarMasivo={actualizarDiagnosticosMasivo}/>
+          <VistaPrograma programa={proyectoActivo} dims={dims} onNuevoDiag={()=>setDiagActivo({diag:null,esNuevo:true})} onAbrirDiag={d=>setDiagActivo({diag:d,esNuevo:false})} onEliminarDiag={eliminarDiag} onVolver={esExterno?salirExterno:()=>{setProyectoActivo(null);setDiagActivo(null);}} esAdmin={esAdmin} esExterno={!!esExterno} onDimsGuardados={recargarDims} onActualizarMasivo={actualizarDiagnosticosMasivo} onGuardarWebhook={guardarWebhookIndicadores}/>
         )}
         {proyectoActivo && diagActivo && !esExterno && (
           <ErrorBoundary key={diagActivo.diag?.id||"nuevo"} onVolver={()=>setDiagActivo(null)}><FormDiagnostico dims={dims} diagActual={diagActivo.diag} programa={proyectoActivo} onGuardar={guardarDiag} onVolver={()=>setDiagActivo(null)} mantenimientoActivo={mantenimientoActivo} onActividad={setMiActividad} onDimsGuardados={recargarDims} miNombre={miNombre}/></ErrorBoundary>
