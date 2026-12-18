@@ -1758,6 +1758,7 @@ function VistaPrograma({ programa, dims, onNuevoDiag, onAbrirDiag, onEliminarDia
             {programa.descripcion && <div style={{ fontSize:13, color:C.gris, marginTop:2 }}>{programa.descripcion}</div>}
           </div>
           {esAdmin && <button onClick={()=>setShowEditorContenido(true)} title="Editar dimensiones y preguntas del programa" style={{ marginLeft:"auto", marginRight:10, padding:"10px 16px", background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:10, color:C.gris, fontSize:13, fontWeight:700, cursor:"pointer" }}>⚙️ Editor de Contenido</button>}
+          <a href="https://docs.google.com/spreadsheets/d/1E4x_1Ir2LmmlMQjfcwtytSt7SVVmxUJBCP0PO-NxN0k/edit" target="_blank" rel="noopener noreferrer" title="Abrir la planilla Indicadores DPL en Google Sheets" style={{ marginRight:10, padding:"10px 16px", background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:10, color:C.gris, fontSize:13, fontWeight:700, textDecoration:"none", display:"inline-block" }}>📗 Abrir Excel</a>
           {esAdmin && <button onClick={()=>setShowIndicadores(true)} title="Enviar los diagnósticos finales a la planilla del informe de cierre" style={{ marginRight:10, padding:"10px 16px", background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:10, color:C.gris, fontSize:13, fontWeight:700, cursor:"pointer" }}>📊 Indicadores de cierre</button>}
           {esAdmin && <button onClick={()=>setShowActualizacionMasiva(true)} title="Vincular diagnósticos existentes con la Base de Empresas" style={{ marginRight:10, padding:"10px 16px", background:C.blanco, border:`1px solid ${C.borde}`, borderRadius:10, color:C.gris, fontSize:13, fontWeight:700, cursor:"pointer" }}>🔄 Actualizar desde Base</button>}
           {!esExterno && <button onClick={onNuevoDiag} disabled={dims.length===0} title={dims.length===0?"Este programa aún no tiene dimensiones configuradas":""} style={{ marginLeft:esAdmin?0:"auto", padding:"10px 20px", background:dims.length===0?C.grisCl:`linear-gradient(135deg,${C.verde},${C.azul})`, border:"none", borderRadius:10, color:"#fff", fontSize:13, fontWeight:700, cursor:dims.length===0?"not-allowed":"pointer" }}>+ Nueva empresa</button>}
@@ -4554,6 +4555,18 @@ function FormDiagnostico({ dims, diagActual, programa, onGuardar, onVolver, mant
     setPagina(destino);
     setTimeout(()=>{ if(scrollRef.current) scrollRef.current.scrollTop=0; },10);
   };
+
+  // Al cambiar de página (cualquier vía), volver arriba: el contenedor del formulario y sus contenedores padre
+  useEffect(()=>{
+    const subir = () => {
+      let el = scrollRef.current;
+      while (el) { if (el.scrollTop) el.scrollTop = 0; el = el.parentElement; }
+      if (scrollRef.current) scrollRef.current.scrollTo?.({ top:0 });
+      window.scrollTo?.(0,0);
+    };
+    subir(); const t = setTimeout(subir, 60);
+    return ()=>clearTimeout(t);
+  },[pagina]);
 
   const showT = (msg,c=C.verde) => { setToast({msg,c}); setTimeout(()=>setToast(null),3000); };
 
