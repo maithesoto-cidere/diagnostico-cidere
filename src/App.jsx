@@ -1213,6 +1213,17 @@ function diagInicialDeCierre(diagnosticos, dFinal) {
   return mejorDiagnostico(lista.filter(d => _mismaEmpresa(d.infoGeneral?.empresa, dFinal.infoGeneral?.empresa)));
 }
 
+/* Busca el diagnóstico final (publicado) que corresponde a un inicial. */
+function diagFinalDeInicial(diagnosticos, dInicial) {
+  const lista = (diagnosticos||[]).filter(d => d.tipo==="salida" && !d._borrador);
+  const porId = lista.filter(d => d.id === dInicial.id + "_final");
+  if (porId.length) return mejorDiagnostico(porId);
+  const rut = (dInicial.infoGeneral?.rut||"").replace(/[^0-9kK]/g,"").toLowerCase();
+  const porRut = rut ? lista.filter(d => (d.infoGeneral?.rut||"").replace(/[^0-9kK]/g,"").toLowerCase() === rut) : [];
+  if (porRut.length) return mejorDiagnostico(porRut);
+  return mejorDiagnostico(lista.filter(d => _mismaEmpresa(d.infoGeneral?.empresa, dInicial.infoGeneral?.empresa)));
+}
+
 function filaIndicadoresCierre(dims, dInicial, dFinal) {
   const info = dInicial?.infoGeneral || dFinal?.infoGeneral || {};
   const infoF = dFinal?.infoGeneral || {};
@@ -1534,7 +1545,7 @@ function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
   const [estado, setEstado] = useState(null); // {c, msg}
   const [ocupado, setOcupado] = useState(false);
   const [verPasos, setVerPasos] = useState(!programa.webhookIndicadores);
-  const filas = useMemo(() => filasCierreDePrograma(programa, dims), [programa, dims]);
+  const filas = useMemo(() => filasCierreDePrograma(programa, dims, { soloConFinal:false }), [programa, dims]);
   const urlValida = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/\s]+|macros)\/s\/[^/\s]+\/exec$/.test(url.trim());
   const guardada = (programa.webhookIndicadores || "") === url.trim() && url.trim() !== "";
 
@@ -1554,19 +1565,21 @@ function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
     if (!guardada) { setEstado({ c:"#E8A020", msg:"Primero guarda la URL de la planilla." }); return; }
     if (!window.confirm(`Se enviarán ${filas.length} empresa(s) a la planilla. Las que ya existan se actualizan; las nuevas se agregan al final. ¿Continuar?`)) return;
     setOcupado(true); setEstado({ c:C.azul, msg:`Enviando 0 de ${filas.length}…` });
-    let ok = 0, fallos = [];
+    let ok = 0, sinConfirmar = 0, fallos = [];
     for (let i = 0; i < filas.length; i++) {
       const r = await enviarFilaAPlanilla(url.trim(), programa.nombre, filas[i]);
-      if (r.ok) ok++; else fallos.push(`${filas[i].empresa}: ${r.detalle}`);
+      if (r.ok && r.confirmado) ok++; else if (r.ok) sinConfirmar++; else fallos.push(`${filas[i].empresa}: ${r.detalle}`);
       setEstado({ c:C.azul, msg:`Enviando ${i+1} de ${filas.length}…` });
     }
     setOcupado(false);
-    setEstado(fallos.length ? { c:"#E74C3C", msg:`${ok} enviadas, ${fallos.length} con error. ${fallos[0]}` } : { c:C.verde, msg:`✓ ${ok} empresa(s) enviadas. Revisa la pestaña Datos de tu planilla.` });
+    setEstado(fallos.length ? { c:"#E74C3C", msg:`${ok} confirmadas, ${fallos.length} con error. ${fallos[0]}` }
+      : sinConfirmar > 0 ? { c:"#E8A020", msg:`${sinConfirmar} empresa(s) enviadas SIN confirmación de Google${ok?` (y ${ok} confirmadas)`:""}. Revisa la pestaña Datos: si no aparecen, la implementación del script no está abierta a "Cualquier persona".` }
+      : { c:C.verde, msg:`✓ ${ok} empresa(s) confirmadas por la planilla. Revisa la pestaña Datos.` });
   };
 
   const descargar = async () => {
     setOcupado(true);
-    try { const n = await descargarExcelIndicadores(programa, dims); setEstado({ c:C.verde, msg:`✓ Excel descargado con ${n} empresa(s).` }); }
+    try { const n = await descargarExcelIndicadores(programa, dims, { soloConFinal:false }); setEstado({ c:C.verde, msg:`✓ Excel descargado con ${n} empresa(s).` }); }
     catch (e) { setEstado({ c:"#E74C3C", msg:"No se pudo generar el Excel: " + (e.message||e) }); }
     setOcupado(false);
   };
@@ -1577,7 +1590,7 @@ function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
       <div style={{ fontSize:11, color:C.gris, textTransform:"uppercase", letterSpacing:1 }}>Informe de cierre · {programa.nombre}</div>
       <h2 style={{ fontSize:20, fontWeight:800, color:C.oscuro, margin:"2px 0 6px 0" }}>📊 Indicadores de cierre</h2>
       <p style={{ fontSize:13, color:C.gris, margin:"0 0 14px 0", lineHeight:1.5 }}>
-        Al publicar un <b>diagnóstico final</b>, la app completa la fila de esa empresa en tu planilla: macrocategoría, comuna, puntaje inicial y final por dimensión, personas y clientes.
+        Cada vez que se publica o edita un <b>diagnóstico</b> (inicial o final), la app completa la fila de esa empresa en tu planilla: macrocategoría, comuna, puntaje inicial y final por dimensión, personas y clientes.
         Las demás columnas (talleres, notas, mentorías, ventas y contratos con CMPC) no se tocan.
       </p>
 
@@ -1595,8 +1608,8 @@ function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
 
       <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:16 }}>
         <button onClick={enviarTodos} disabled={ocupado || !guardada || filas.length===0} style={btn(`linear-gradient(135deg,${C.verde},${C.azul})`, ocupado || !guardada || filas.length===0)}>
-          ↑ Enviar todos los cierres a la planilla
-          <div style={{ fontSize:11, fontWeight:400, opacity:0.85, marginTop:2 }}>{filas.length} empresa(s) con diagnóstico final publicado · útil para cargar los que ya estaban hechos</div>
+          ↑ Enviar todas las empresas a la planilla
+          <div style={{ fontSize:11, fontWeight:400, opacity:0.85, marginTop:2 }}>{filas.length} empresa(s) con diagnóstico publicado · útil para cargar de una vez los que ya estaban hechos</div>
         </button>
         <button onClick={descargar} disabled={ocupado || filas.length===0} style={btn("linear-gradient(135deg,#2B7BBF,#1A5A9A)", ocupado || filas.length===0)}>
           ⬇ Descargar Excel (mismo formato de la pestaña Datos)
@@ -1613,7 +1626,7 @@ function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
             <li>Menú <b>Extensiones → Apps Script</b>. Borra lo que aparezca y pega el contenido del archivo <b>Apps_Script_Indicadores_DPL.gs</b>. Guarda.</li>
             <li>Arriba a la derecha: <b>Implementar → Nueva implementación</b>. Tipo: <b>Aplicación web</b>. Ejecutar como: <b>Yo</b>. Quién tiene acceso: <b>Cualquier persona</b>. Implementar y aceptar los permisos.</li>
             <li>Copia la <b>URL de la aplicación web</b> (termina en /exec), pégala arriba y presiona <b>Guardar</b>.</li>
-            <li>Presiona <b>Enviar todos los cierres</b> para cargar los que ya están publicados.</li>
+            <li>Presiona <b>Enviar todas las empresas</b> para cargar las que ya están publicadas.</li>
           </ol>
         )}
       </div>
@@ -4410,11 +4423,13 @@ function buildComparativoHTML(dims, infoGeneral, datosE, datosS, indE, indS, pro
 
 function FormDiagnostico({ dims, diagActual, programa, onGuardar, onVolver, mantenimientoActivo, onActividad, onDimsGuardados, miNombre }) {
   const scrollRef = useRef(null);
-  const esSalidaNueva = diagActual?.tipo === "salida_nueva" || (diagActual?.id||"").endsWith("_final_new");
+  // Se decide UNA vez al abrir el formulario: el autoguardado cambia el id del diagnóstico (…_final_new → …_final)
+  // y eso no debe convertir un final en curso en un diagnóstico "inicial".
+  const [esSalidaNueva] = useState(() => diagActual?.tipo === "salida_nueva" || (diagActual?.id||"").endsWith("_final_new"));
   const verComparativo = !!diagActual?._verComparativo;
   const dFinalRef = diagActual?._dFinal;
   const [pagina, setPagina] = useState(verComparativo ? 7 : 0);
-  const [modo, setModo] = useState(esSalidaNueva ? "salida" : verComparativo ? "comparacion" : "entrada");
+  const [modo, setModo] = useState((esSalidaNueva || (!verComparativo && diagActual?.tipo==="salida")) ? "salida" : verComparativo ? "comparacion" : "entrada");
   const [validErr, setValidErr] = useState([]);
   const [infoGeneral, setInfoGeneral] = useState(diagActual?.infoGeneral||{empresa:"",respondente:"",cargo:"",facturacionTotal:"",consultor:miNombre||"",modalidad:"",observaciones:"",obsEnMentor:false,notaMentor:"",estado:"Pendiente revisión",region:"",comuna:"",pais:"Chile",paginaWeb:"",tieneRedes:"",resumenEmpresa:""});
   const [datosE, setDatosE] = useState(esSalidaNueva ? {} : (diagActual?.datosEntrada||{}));
@@ -4514,8 +4529,11 @@ function FormDiagnostico({ dims, diagActual, programa, onGuardar, onVolver, mant
       }
     }
     setValidErr([]);
-    // Auto-guardar como borrador al llegar a resultados
-    if (destino === 7) {
+    // Auto-guardar como borrador al llegar a resultados.
+    // NUNCA sobre un diagnóstico ya publicado: abrir uno guardado y cambiar respuestas no debe pisarlo
+    // hasta que la persona presione "Guardar". (Un diagnóstico FINAL nuevo sí se autoguarda: tiene id propio.)
+    const editandoPublicado = !esSalidaNueva && !!diagActual && !diagActual._borrador && !!diagActual.fechaGuardado;
+    if (destino === 7 && !editandoPublicado) {
       const baseId = (diagActual?.id||"borrador_"+Date.now()).replace("_final_new","").replace("_final","");
       const autoRec = {
         id: modo==="salida" ? baseId+"_final" : baseId,
@@ -5497,15 +5515,20 @@ export default function App() {
     saveProyectos(updated);
     const progAct = updated.find(p=>p.id===proyectoActivo.id);
     setProyectoActivo(progAct);
-    setDiagActivo({diag:recFinal,esNuevo:false});
+    // Conserva la clave del formulario abierto: el autoguardado cambia el id del diagnóstico y, sin esto,
+    // el formulario se reiniciaba (volvía a "preguntas base") tras responder la primera pregunta.
+    setDiagActivo(prev => ({ diag:recFinal, esNuevo:false, k: prev?.k || prev?.diag?.id || "nuevo" }));
 
-    // Informe de cierre: al publicar un diagnóstico FINAL (no borrador), completa su fila en la planilla.
-    if (recFinal.tipo==="salida" && !recFinal._borrador && progAct?.webhookIndicadores) {
-      const ini = diagInicialDeCierre((progAct.diagnosticos||[]).filter(d=>!d._borrador), recFinal);
-      const fila = filaIndicadoresCierre(dims, ini, recFinal);
+    // Planilla de indicadores: al publicar (no borrador) un diagnóstico inicial o final, o al editarlo,
+    // se completa/actualiza la fila de esa empresa con todo lo que ya se sabe de ella.
+    if (!recFinal._borrador && (recFinal.tipo==="salida" || recFinal.tipo==="entrada") && progAct?.webhookIndicadores) {
+      const pub = (progAct.diagnosticos||[]).filter(d=>!d._borrador);
+      const ini = recFinal.tipo==="salida" ? diagInicialDeCierre(pub, recFinal) : recFinal;
+      const fin = recFinal.tipo==="salida" ? recFinal : diagFinalDeInicial(pub, recFinal);
+      const fila = filaIndicadoresCierre(dims, ini, fin);
       if (fila.empresa) {
         enviarFilaAPlanilla(progAct.webhookIndicadores, progAct.nombre, fila).then(r=>{
-          setAvisoPlanilla(r.ok ? { c:"#3BAD8A", msg:"✓ Indicadores de cierre enviados a la planilla" + (r.confirmado===false ? " (sin confirmación del navegador)" : "") }
+          setAvisoPlanilla(r.ok ? (r.confirmado===false ? { c:"#E8A020", msg:"Enviado, pero Google no confirmó la recepción. Revisa la planilla; si no aparece, revisa el acceso del script." } : { c:"#3BAD8A", msg:"✓ Empresa actualizada en la planilla de indicadores" })
                                 : { c:"#E74C3C", msg:"No se pudo enviar a la planilla: " + (r.detalle||"error") + ". Puedes reenviar desde 📊 Indicadores de cierre." });
           setTimeout(()=>setAvisoPlanilla(null), 6000);
         });
@@ -5941,7 +5964,7 @@ export default function App() {
           <VistaPrograma programa={proyectoActivo} dims={dims} onNuevoDiag={()=>setDiagActivo({diag:null,esNuevo:true})} onAbrirDiag={d=>setDiagActivo({diag:d,esNuevo:false})} onEliminarDiag={eliminarDiag} onVolver={esExterno?salirExterno:()=>{setProyectoActivo(null);setDiagActivo(null);}} esAdmin={esAdmin} esExterno={!!esExterno} onDimsGuardados={recargarDims} onActualizarMasivo={actualizarDiagnosticosMasivo} onGuardarWebhook={guardarWebhookIndicadores}/>
         )}
         {proyectoActivo && diagActivo && !esExterno && (
-          <ErrorBoundary key={diagActivo.diag?.id||"nuevo"} onVolver={()=>setDiagActivo(null)}><FormDiagnostico dims={dims} diagActual={diagActivo.diag} programa={proyectoActivo} onGuardar={guardarDiag} onVolver={()=>setDiagActivo(null)} mantenimientoActivo={mantenimientoActivo} onActividad={setMiActividad} onDimsGuardados={recargarDims} miNombre={miNombre}/></ErrorBoundary>
+          <ErrorBoundary key={diagActivo.k||diagActivo.diag?.id||"nuevo"} onVolver={()=>setDiagActivo(null)}><FormDiagnostico dims={dims} diagActual={diagActivo.diag} programa={proyectoActivo} onGuardar={guardarDiag} onVolver={()=>setDiagActivo(null)} mantenimientoActivo={mantenimientoActivo} onActividad={setMiActividad} onDimsGuardados={recargarDims} miNombre={miNombre}/></ErrorBoundary>
         )}
         </>)}
       </div>
