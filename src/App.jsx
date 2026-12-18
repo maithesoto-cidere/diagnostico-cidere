@@ -1535,7 +1535,7 @@ function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
   const [ocupado, setOcupado] = useState(false);
   const [verPasos, setVerPasos] = useState(!programa.webhookIndicadores);
   const filas = useMemo(() => filasCierreDePrograma(programa, dims), [programa, dims]);
-  const urlValida = /^https:\/\/script\.google\.com\/macros\/s\/[^/\s]+\/exec$/.test(url.trim());
+  const urlValida = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/\s]+|macros)\/s\/[^/\s]+\/exec$/.test(url.trim());
   const guardada = (programa.webhookIndicadores || "") === url.trim() && url.trim() !== "";
 
   const guardarUrl = () => { onGuardarWebhook(url.trim()); setEstado({ c:C.verde, msg: url.trim() ? "✓ Planilla conectada. Desde ahora cada diagnóstico final publicado se envía solo." : "Conexión eliminada." }); };
@@ -1590,7 +1590,7 @@ function PanelIndicadoresCierre({ programa, dims, onGuardarWebhook, onClose }) {
       <div style={{ fontSize:11.5, marginTop:5, color: guardada ? C.verde : C.grisCl }}>
         {guardada ? "● Conectada" : "○ Sin conectar"}
         {guardada && <> · <span onClick={probar} style={{ textDecoration:"underline", cursor:"pointer", color:C.azul }}>probar conexión</span></>}
-        {url.trim() && !urlValida && <span style={{ color:"#E74C3C" }}> · La URL debe terminar en /exec</span>}
+        {url.trim() && !urlValida && <span style={{ color:"#E74C3C" }}> · Pega la URL completa de la aplicación web (empieza con https://script.google.com/ y termina en /exec)</span>}
       </div>
 
       <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:16 }}>
