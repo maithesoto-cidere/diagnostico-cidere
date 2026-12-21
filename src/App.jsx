@@ -1257,6 +1257,19 @@ function filaIndicadoresCierre(dims, dInicial, dFinal) {
   return out;
 }
 
+/* Envía una acción cualquiera (p. ej. "borrar") al Apps Script. Devuelve {ok, detalle}. */
+async function enviarAccionAPlanilla(url, payload) {
+  const body = JSON.stringify(payload);
+  try {
+    const resp = await fetch(url, { method:"POST", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body, redirect:"follow" });
+    const j = await resp.json().catch(()=>null);
+    if (j && j.ok) return { ok:true, detalle:j.resultado };
+    return { ok:false, detalle: j?.error || ("Respuesta inesperada (" + resp.status + ")") };
+  } catch (e) {
+    return { ok:false, detalle:"no se pudo leer la respuesta de Google" };
+  }
+}
+
 /* Envía una fila a la planilla (Apps Script). Devuelve {ok, confirmado, detalle}. */
 async function enviarFilaAPlanilla(url, programaNombre, fila) {
   const body = JSON.stringify({ accion:"upsert", programa: programaNombre, ...fila });
@@ -5034,6 +5047,15 @@ function FormDiagnostico({ dims, diagActual, programa, onGuardar, onVolver, mant
                 }} style={{ padding:"10px 18px",background:`${C.verde}12`,border:`1px solid ${C.verde}44`,borderRadius:8,color:C.verde,fontSize:13,fontWeight:700,cursor:"pointer" }}>⬇ Descargar Ficha</button>
               </div>
             </div>
+            {pgE===null&&pgS!==null&&(
+              <div style={{ display:"grid",gridTemplateColumns:"1fr",gap:12,marginBottom:22,maxWidth:260 }}>
+                <div style={{ background:C.blanco,border:`1px solid ${C.verde}33`,borderRadius:12,padding:"16px",textAlign:"center" }}>
+                  <div style={{ fontSize:10,color:C.gris,letterSpacing:1,textTransform:"uppercase",marginBottom:5 }}>Puntaje Final</div>
+                  <div style={{ fontSize:32,fontWeight:800,color:C.verde }}>{pgS.toFixed(2)}</div>
+                  <div style={{ fontSize:11,color:getNivel(pgS).color,fontWeight:600 }}>{getNivel(pgS).label}</div>
+                </div>
+              </div>
+            )}
             {pgE!==null&&pgS!==null&&(
               <div style={{ display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:12,marginBottom:22 }}>
                 {[{l:"Puntaje Base",v:pgE,c:C.azul},{l:"Puntaje Final",v:pgS,c:C.verde},{l:"Brecha Alcanzada",v:calcBrecha(pgE,pgS),c:"#9B59B6",pct:true}].map(s=>(
@@ -5047,7 +5069,7 @@ function FormDiagnostico({ dims, diagActual, programa, onGuardar, onVolver, mant
             )}
             <div style={{ background:C.blanco,border:`1px solid ${C.borde}`,borderRadius:12,overflow:"hidden",marginBottom:22 }}>
               <div style={{ display:"grid",gridTemplateColumns:pgE&&pgS?"2fr 1fr 1fr 1fr":"2fr 1fr 1fr",padding:"10px 18px",borderBottom:`1px solid ${C.borde}`,fontSize:10,letterSpacing:1,color:C.gris,textTransform:"uppercase",background:C.fondo }}>
-                <span>Dimensión</span><span style={{textAlign:"center"}}>Base</span>
+                <span>Dimensión</span><span style={{textAlign:"center"}}>{(!pgE&&pgS)?"Final":"Base"}</span>
                 {pgE&&pgS&&<span style={{textAlign:"center"}}>Final</span>}
                 <span style={{textAlign:"center"}}>{pgE&&pgS?"% Brecha":"Nivel"}</span>
               </div>
@@ -5055,14 +5077,15 @@ function FormDiagnostico({ dims, diagActual, programa, onGuardar, onVolver, mant
                 const pe=pdim(d,datosE); const ps=pdim(d,datosS);
                 const brecha=pe!==null&&ps!==null?calcBrecha(pe,ps):null;
                 const nE=pe!==null?getNivel(pe):null; const nS=ps!==null?getNivel(ps):null;
+                const soloS=!pgE&&!!pgS; const bV=soloS?ps:pe; const bN=soloS?nS:nE;
                 return (
                   <div key={d.id} style={{ display:"grid",gridTemplateColumns:pgE&&pgS?"2fr 1fr 1fr 1fr":"2fr 1fr 1fr",padding:"12px 18px",borderBottom:i<dims.length-1?`1px solid ${C.borde}`:"none",alignItems:"center" }}>
                     <div style={{ display:"flex",alignItems:"center",gap:8 }}><span style={{ fontSize:13,color:C.oscuro }}>{d.nombre}</span></div>
-                    <div style={{ textAlign:"center" }}>{nE?<span style={{ fontSize:14,fontWeight:700,color:nE.color,background:`${nE.color}15`,padding:"3px 10px",borderRadius:6 }}>{pe.toFixed(1)}</span>:<span style={{color:C.grisCl}}>—</span>}</div>
+                    <div style={{ textAlign:"center" }}>{bN?<span style={{ fontSize:14,fontWeight:700,color:bN.color,background:`${bN.color}15`,padding:"3px 10px",borderRadius:6 }}>{bV.toFixed(1)}</span>:<span style={{color:C.grisCl}}>—</span>}</div>
                     {pgE&&pgS&&<div style={{ textAlign:"center" }}>{nS?<span style={{ fontSize:14,fontWeight:700,color:nS.color,background:`${nS.color}15`,padding:"3px 10px",borderRadius:6 }}>{ps.toFixed(1)}</span>:<span style={{color:C.grisCl}}>—</span>}</div>}
                     <div style={{ textAlign:"center" }}>
                       {pgE&&pgS?(brecha!==null?(<div><div style={{ fontSize:13,fontWeight:700,color:brecha>=50?C.verde:brecha>=25?"#D4AC0D":"#E74C3C" }}>{brecha.toFixed(0)}%</div><div style={{ height:4,background:C.fondo,borderRadius:2,marginTop:3,overflow:"hidden" }}><div style={{ width:`${brecha}%`,height:"100%",background:brecha>=50?C.verde:brecha>=25?"#D4AC0D":"#E74C3C" }}/></div></div>):<span style={{color:C.grisCl}}>—</span>)
-                      :(nE?<span style={{ fontSize:11,color:nE.color,fontWeight:600 }}>{nE.label}</span>:<span style={{color:C.grisCl}}>—</span>)}
+                      :(bN?<span style={{ fontSize:11,color:bN.color,fontWeight:600 }}>{bN.label}</span>:<span style={{color:C.grisCl}}>—</span>)}
                     </div>
                   </div>
                 );
@@ -5511,6 +5534,21 @@ export default function App() {
     const updated = proyectos.map(p=>p.id===proyectoActivo.id?{...p,diagnosticos:(p.diagnosticos||[]).filter(d=>d.id!==diagId)}:p);
     saveProyectos(updated);
     setProyectoActivo(updated.find(p=>p.id===proyectoActivo.id));
+    // Planilla de indicadores: al eliminar un diagnóstico publicado, se limpian de la planilla los puntajes
+    // (e indicadores) de ese bloque. La fila de la empresa y sus otras columnas (talleres, tests…) no se borran.
+    const urlPl = proyectoActivo?.webhookIndicadores;
+    if (diag && urlPl && !diag._borrador && (diag.tipo==="entrada" || diag.tipo==="salida")) {
+      const pubQuedan = (updated.find(p=>p.id===proyectoActivo.id)?.diagnosticos||[]).filter(d=>!d._borrador);
+      const emp = (diag.infoGeneral?.empresa||"").trim();
+      const bloque = diag.tipo==="salida" ? "final" : "inicial";
+      const quedaOtro = pubQuedan.some(d=>d.tipo===diag.tipo && _mismaEmpresa(d.infoGeneral?.empresa, emp));
+      if (emp && !quedaOtro) {
+        const msg = (ok, t) => { setAvisoPlanilla({ c: ok?"#3BAD8A":"#E74C3C", msg:t }); setTimeout(()=>setAvisoPlanilla(null), 6000); };
+        enviarAccionAPlanilla(urlPl, { accion:"borrar", programa:proyectoActivo.nombre, empresa:emp, bloque, dimensiones:(dims||[]).map(d=>d.nombre) })
+          .then(r => r.ok ? msg(true, "✓ Se limpiaron de la planilla los puntajes " + bloque + "es de " + emp)
+                          : msg(false, "No se pudo limpiar la planilla: " + (r.detalle||"error") + ". Bórralo a mano en la hoja Datos."));
+      }
+    }
   };
   const guardarDiag = (rec) => {
     // Si el id termina en _final_new, es un diagnóstico final nuevo — quitar el sufijo
